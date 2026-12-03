@@ -7,11 +7,15 @@
     'blockquote','small','figcaption','span','div','section','article','aside',
     'main','header','footer','nav','form','input','textarea','select','video',
     'iframe','i','em','strong','b','u','figure','ul','ol','dl','dt','dd',
-    'table','tr','caption','hgroup','picture','source'
+    'table','tr','caption','hgroup','picture','source',
+    'svg','canvas','center','font','code','pre','abbr','cite','sup','sub','mark','time',
+    'address','details','summary','fieldset','legend','option','s','strike','del','ins',
+    'q','kbd','dfn','var','samp','bdi','bdo','output','meter','progress','menu','tbody',
+    'thead','tfoot','col','colgroup','object','embed','audio'
   ].join(',');
 
   const GLOBAL_SELECTORS = 'header,footer,nav,[role="banner"],[role="contentinfo"]';
-  const SKIP_TAGS = new Set(['script','style','noscript','svg','path','meta','link','head']);
+  const SKIP_TAGS = new Set(['script','style','noscript','path','g','defs','use','circle','rect','line','polygon','polyline','ellipse','tspan','meta','link','head']);
   let selectedEl = null;
   let idCounter = 0;
   let currentAlign = '';
@@ -24,16 +28,35 @@
   const style = document.createElement('style');
   style.textContent = `
     html.cloner-editor-mode, html.cloner-editor-mode body { scroll-behavior: auto; }
+    /* Pop-ups, chat launchers and cookie banners cover the page and steal clicks while
+       editing. They are hidden in the editor only (never saved into the page). */
+    html.cloner-editor-mode .modal-backdrop,
     html.cloner-editor-mode .bg-overlay,
     html.cloner-editor-mode .cus-overlay,
-    html.cloner-editor-mode .modal-backdrop,
-    html.cloner-editor-mode [class*="zopim"],
-    html.cloner-editor-mode [id*="zopim"],
-    html.cloner-editor-mode [class*="chat-widget"],
-    html.cloner-editor-mode [id*="launcher"],
-    html.cloner-editor-mode iframe[style*="position: fixed"] {
+    html.cloner-editor-mode .fancybox-overlay,
+    html.cloner-editor-mode .mfp-bg,
+    html.cloner-editor-mode .mfp-wrap,
+    html.cloner-editor-mode [class*="zopim"], html.cloner-editor-mode [id*="zopim"],
+    html.cloner-editor-mode [class*="zendesk"], html.cloner-editor-mode [id*="zendesk"],
+    html.cloner-editor-mode [id*="launcher"], html.cloner-editor-mode [class*="launcher"],
+    html.cloner-editor-mode [id*="intercom"], html.cloner-editor-mode [class*="intercom"],
+    html.cloner-editor-mode [class*="drift-"], html.cloner-editor-mode [id*="drift-"],
+    html.cloner-editor-mode [id*="tawk"], html.cloner-editor-mode [class*="tawk"],
+    html.cloner-editor-mode [class*="crisp-client"], html.cloner-editor-mode [class*="chat-widget"],
+    html.cloner-editor-mode [id*="hubspot-messages"], html.cloner-editor-mode [id*="cookie"],
+    html.cloner-editor-mode [class*="cookie-banner"], html.cloner-editor-mode [class*="cookie-consent"],
+    html.cloner-editor-mode iframe[title*="chat" i], html.cloner-editor-mode iframe[title*="messaging" i],
+    html.cloner-editor-mode iframe[style*="position: fixed"],
+    html.cloner-editor-mode [data-cloner-hidden-popup] {
+      display: none !important;
       pointer-events: none !important;
     }
+    html.cloner-editor-mode, html.cloner-editor-mode body {
+      overflow: auto !important; position: static !important; padding-right: 0 !important;
+    }
+    /* Every section stays selectable, even when the site disables pointer events on it
+       (sliders, animated layers) or covers it with a transparent overlay. */
+    html.cloner-editor-mode [data-cloner-id] { pointer-events: auto !important; }
     [data-cloner-id] { cursor: pointer !important; transition: outline 0.12s; }
     [data-cloner-id]:hover { outline: 2px dashed #3b82f6 !important; outline-offset: 2px; }
     [data-cloner-selected] { outline: 2px solid #3b82f6 !important; outline-offset: 2px; }
@@ -71,6 +94,16 @@
       pointer-events: none;
     }
     .cloner-file-drop-overlay.visible { display: flex; }
+    .cloner-rt-toolbar {
+      position: fixed; z-index: 1000000; display: flex; gap: 2px; padding: 4px;
+      background: #101a2e; border: 1px solid rgba(148,163,184,.35); border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.35); pointer-events: auto !important;
+    }
+    .cloner-rt-toolbar button {
+      all: unset; cursor: pointer !important; color: #e8edf6; font: 600 13px system-ui, sans-serif;
+      min-width: 28px; height: 28px; text-align: center; line-height: 28px; border-radius: 5px;
+    }
+    .cloner-rt-toolbar button:hover { background: #3b82f6; }
   `;
 
   let hint = null;
@@ -95,9 +128,32 @@
     return '#' + m.slice(0, 3).map((x) => (+x).toString(16).padStart(2, '0')).join('');
   }
 
+  function isPopupLike(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.closest('header,nav,main,footer') && !el.matches('[role="dialog"],.modal,[class*="popup"],[class*="modal"]')) return false;
+    const sig = `${el.id} ${typeof el.className === 'string' ? el.className : ''}`;
+    if (!/popup|modal|lightbox|newsletter|subscribe|signup|sign-up|exit-intent|overlay|dialog/i.test(sig) && el.getAttribute('role') !== 'dialog') return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    const fixed = cs.position === 'fixed' || cs.position === 'sticky';
+    const r = el.getBoundingClientRect();
+    const big = r.width > innerWidth * 0.25 && r.height > innerHeight * 0.25;
+    return fixed && big;
+  }
+
+  function hideEditorPopups() {
+    document.querySelectorAll('[class*="popup"],[class*="modal"],[id*="popup"],[id*="modal"],[role="dialog"],[class*="newsletter"],[class*="subscribe"],[class*="signup"]').forEach((el) => {
+      if (el.hasAttribute('data-cloner-hidden-popup')) return;
+      if (isPopupLike(el)) el.setAttribute('data-cloner-hidden-popup', '1');
+    });
+  }
+
   function assignIds() {
+    hideEditorPopups();
     document.querySelectorAll(EDITABLE).forEach((el) => {
-      if (el.closest('.cloner-edit-hint') || SKIP_TAGS.has(el.tagName.toLowerCase())) return;
+      if (el.closest('.cloner-edit-hint,.cloner-rt-toolbar') || SKIP_TAGS.has(el.tagName.toLowerCase())) return;
+      // Inner parts of an inline <svg> are not separate elements; the svg itself is selectable.
+      if (el.tagName.toLowerCase() !== 'svg' && el.closest('svg')) return;
       if (!el.dataset.clonerId) el.dataset.clonerId = 'c' + (++idCounter);
     });
   }
@@ -606,6 +662,47 @@
     window.parent.postMessage({ type: 'CLONER_UNDO_KEY', key, shift: e.shiftKey }, '*');
   }, true);
 
+  let rtToolbar = null;
+  function hideRichTextToolbar() {
+    if (rtToolbar) { rtToolbar.remove(); rtToolbar = null; }
+  }
+  function showRichTextToolbar(el) {
+    hideRichTextToolbar();
+    const bar = document.createElement('div');
+    bar.className = 'cloner-rt-toolbar';
+    bar.setAttribute('contenteditable', 'false');
+    const buttons = [
+      ['B', 'bold', 'Bold'], ['I', 'italic', 'Italic'], ['U', 'underline', 'Underline'],
+      ['S', 'strikeThrough', 'Strikethrough'], ['\u2022', 'insertUnorderedList', 'Bulleted list'],
+      ['1.', 'insertOrderedList', 'Numbered list'], ['\uD83D\uDD17', 'link', 'Link'],
+      ['\u2715', 'removeFormat', 'Clear formatting'], ['\uD83D\uDDBC', 'image', 'Replace text with an image'],
+    ];
+    buttons.forEach(([label, cmd, title]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = label; b.title = title; b.tabIndex = -1;
+      b.addEventListener('mousedown', (ev) => ev.preventDefault());
+      b.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        el.focus();
+        if (cmd === 'link') {
+          const url = window.prompt('Link URL', 'https://');
+          if (url) document.execCommand('createLink', false, url);
+        } else if (cmd === 'image') {
+          // Swap this text for an image: the editor opens its image picker for this element.
+          window.parent.postMessage({ type: 'CLONER_TEXT_TO_IMAGE', data: { id: el.dataset.clonerId } }, '*');
+        } else {
+          document.execCommand(cmd, false, null);
+        }
+      });
+      bar.appendChild(b);
+    });
+    document.body.appendChild(bar);
+    const r = el.getBoundingClientRect();
+    bar.style.top = `${Math.max(6, r.top - 40)}px`;
+    bar.style.left = `${Math.max(6, Math.min(r.left, innerWidth - 330))}px`;
+    rtToolbar = bar;
+  }
+
   window.addEventListener('dblclick', (e) => {
     const el = e.target.closest('[data-cloner-id]');
     if (!el || ['IMG','VIDEO','IFRAME','INPUT'].includes(el.tagName)) return;
@@ -616,7 +713,11 @@
     el.setAttribute('contenteditable', 'true');
     el.setAttribute('data-cloner-inline', '1');
     el.focus();
-    const onBlur = () => {
+    showRichTextToolbar(el);
+    const onBlur = (ev) => {
+      // Clicking a toolbar button must not end the edit.
+      if (ev && ev.relatedTarget && ev.relatedTarget.closest?.('.cloner-rt-toolbar')) return;
+      hideRichTextToolbar();
       el.removeAttribute('contenteditable');
       el.removeAttribute('data-cloner-inline');
       el.removeEventListener('blur', onBlur);
@@ -767,7 +868,9 @@
     root.querySelectorAll('.cloner-dragging,.cloner-drop-target').forEach((el) => {
       el.classList.remove('cloner-dragging', 'cloner-drop-target');
     });
-    root.querySelectorAll('#cloner-editor-style').forEach((n) => n.remove());
+    root.querySelectorAll('#cloner-editor-style,.cloner-rt-toolbar').forEach((n) => n.remove());
+    if (root.classList) root.classList.remove('cloner-editor-mode', 'cloner-move-mode');
+    if (root.getAttribute && !root.getAttribute('class')) root.removeAttribute('class');
     root.querySelectorAll('style').forEach((s) => {
       if (s.textContent.includes('data-cloner-id')) s.remove();
     });
@@ -775,6 +878,7 @@
     root.querySelectorAll('script').forEach((s) => {
       if (s.hasAttribute('data-cloner-bridge') || s.textContent.includes('__clonerEditorActive')) s.remove();
     });
+    root.querySelectorAll('[data-cloner-hidden-popup]').forEach((el) => el.removeAttribute('data-cloner-hidden-popup'));
     root.querySelectorAll('[data-cloner-id],[data-cloner-selected],[data-cloner-inline]').forEach((el) => {
       el.removeAttribute('data-cloner-id');
       el.removeAttribute('data-cloner-selected');

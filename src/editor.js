@@ -4,6 +4,8 @@ import { ICON_LIBRARIES } from './icon-libraries.js';
 import { initSiteTools } from './site-tools.js';
 import { initAiCustomize } from './ai-customize.js';
 import { initAiAudit } from './ai-audit.js';
+import { initRecrawlCompare } from './recrawl-compare.js';
+import { initLogoCreator } from './logo-creator.js';
 import { initFixWithAi } from './fix-with-ai.js';
 import { initHeadTags } from './head-tags.js';
 import { initAiFixSelection } from './ai-fix-selection.js';
@@ -1485,6 +1487,30 @@ window.addEventListener('message', async (e) => {
       console.error('Failed to open editor sidebar:', err);
     }
   }
+  if (e.data?.type === 'CLONER_TEXT_TO_IMAGE') {
+    // Rich-text toolbar: swap the text element being edited for an uploaded image.
+    const targetId = e.data.data?.id;
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = 'image/*';
+    picker.onchange = () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const ext = (file.name.split('.').pop() || 'png').toLowerCase();
+          const url = await uploadImageData(String(reader.result).split(',')[1], ext);
+          previewFrame.contentWindow?.postMessage({ type: 'CLONER_INSERT_IMAGE', url, replaceId: targetId }, '*');
+          showSaveToast();
+        } catch (err) {
+          alert('Image upload failed: ' + err.message);
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+    picker.click();
+  }
   if (e.data?.type === 'CLONER_FILE_DROP') {
     try {
       const url = await uploadImageData(e.data.data, e.data.ext || 'png');
@@ -1545,7 +1571,16 @@ function initEditor() {
     showSaveToast,
   });
   assetLibrary.bind();
+  const logoCreator = initLogoCreator({
+    folder,
+    pageSelect,
+    loadPreview,
+    getPage: () => currentPage,
+    showSaveToast,
+  });
+  logoCreator.bind();
   aiComposer = initAiComposer({
+    onCreateLogo: (description) => logoCreator.open({ description, autoGenerate: true }),
     folder,
     previewFrame,
     getSelected: () => selectedElement,
@@ -1612,6 +1647,14 @@ function initEditor() {
     pageSelect,
     loadPages,
     loadPreview,
+    showSaveToast,
+  }).bind();
+
+  initRecrawlCompare({
+    folder,
+    pageSelect,
+    loadPreview,
+    getPage: () => currentPage,
     showSaveToast,
   }).bind();
 

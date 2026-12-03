@@ -27,6 +27,8 @@ import { applyBrand, replaceProjectLogos } from './apply-brand.mjs';
 import { fixPageWithAI } from './fix-with-ai.mjs';
 import { restoreSnapshot, snapshotSite } from './history.mjs';
 import { deleteClone, listClones, restoreClone } from './clone-library.mjs';
+import { recrawlCompareSite } from './recrawl-compare.mjs';
+import { generateLogos } from './logo-creator.mjs';
 import { generateInvoiceBands } from './invoice-brand.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -265,6 +267,18 @@ async function handleAiFixSelection(input) {
   return result;
 }
 
+async function handleRecrawlCompare(input) {
+  const dir = siteDir(input.folder);
+  if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
+  return recrawlCompareSite(dir, { page: input.page || 'index.html', fix: input.fix === true });
+}
+
+async function handleGenerateLogos(input) {
+  const dir = siteDir(input.folder);
+  if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
+  return generateLogos(dir, input);
+}
+
 async function handleHeadSnippets(input) {
   const dir = siteDir(input.folder);
   if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
@@ -345,6 +359,7 @@ const handlers = {
   'fix-with-ai': handleFixWithAi,
   'ai-audit': handleAiAudit,
   'ai-fix-selection': handleAiFixSelection,
+  'recrawl-compare': handleRecrawlCompare,
   'ai-edit-selection': handleAiEditSelection,
   'ai-edit': handleAiEdit,
   'php-restructure': handlePhpRestructure,
@@ -353,6 +368,7 @@ const handlers = {
   'head-snippets': handleHeadSnippets,
   'apply-brand': handleApplyBrand,
   'replace-logos': handleReplaceLogos,
+  'generate-logos': handleGenerateLogos,
 };
 
 try {

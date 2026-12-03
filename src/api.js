@@ -32,6 +32,7 @@ export const API = {
   brandGallery: '/api/brand-gallery',
   brandImage: '/api/brand-image',
   replaceLogos: '/api/replace-logos',
+  generateLogos: '/api/generate-logos',
   aiEdit: '/api/ai-edit',
   versions: (folder) => `/api/versions?folder=${encodeURIComponent(folder)}`,
   versionDiff: (id, file) => `/api/versions/${id}/diff?file=${encodeURIComponent(file)}`,

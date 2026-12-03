@@ -72,7 +72,7 @@ function sectionOf(el) {
   return node;
 }
 
-export function initAiComposer({ folder, previewFrame, getSelected, getPage, reloadPreview, showSaveToast, allowImages = false }) {
+export function initAiComposer({ folder, previewFrame, getSelected, getPage, reloadPreview, showSaveToast, allowImages = false, onCreateLogo = null }) {
   const root = document.getElementById('aiComposer');
   const promptEl = document.getElementById('aicPrompt');
   const attachmentsEl = document.getElementById('aicAttachments');
@@ -105,7 +105,14 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
     'Contact form with name, email and message',
     'Features grid with icons',
   ];
+  const LOGO_SUGGESTIONS = [
+    'Modern minimal logo, navy blue and gold',
+    'Playful rounded logo with a book icon',
+    'Elegant premium wordmark, black and white',
+    'Bold emblem-style logo',
+  ];
   const PLACEHOLDERS = {
+    logo: 'Describe the logo you want, e.g. “modern logo for a book publisher, navy and gold”',
     change: allowImages ? 'Tell AI what to change… (paste a screenshot with Ctrl/Cmd+V)' : 'Tell AI what to change…',
     add: 'Describe the section to add, e.g. “testimonials with three customer quotes”',
   };
@@ -130,6 +137,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
       <span class="aic-mode-switch">
         <button type="button" data-mode="change" class="${mode === 'change' ? 'active' : ''}"><i class="bi bi-pencil me-1"></i>Change</button>
         <button type="button" data-mode="add" class="${mode === 'add' ? 'active' : ''}"><i class="bi bi-plus-square me-1"></i>Add section</button>
+        ${onCreateLogo ? `<button type="button" data-mode="logo" class="${mode === 'logo' ? 'active' : ''}"><i class="bi bi-palette me-1"></i>Create logo</button>` : ''}
       </span>
       ${mode === 'add' ? where : ''}`;
     promptEl.placeholder = PLACEHOLDERS[mode];
@@ -168,7 +176,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
 
   function renderSuggestions(kind) {
     suggestEl.innerHTML = '';
-    for (const idea of mode === 'add' ? ADD_SUGGESTIONS : (SUGGESTIONS[kind] || SUGGESTIONS.page)) {
+    for (const idea of mode === 'add' ? ADD_SUGGESTIONS : mode === 'logo' ? LOGO_SUGGESTIONS : (SUGGESTIONS[kind] || SUGGESTIONS.page)) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.textContent = idea;
@@ -183,6 +191,17 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
 
   function renderContext() {
     renderModes();
+    if (mode === 'logo') {
+      contextEl.className = 'aic-target is-selected';
+      contextEl.innerHTML = `
+        <span class="aic-target-thumb"><i class="bi bi-palette"></i></span>
+        <span class="aic-target-body">
+          <span class="aic-target-kind">AI logo creator</span>
+          <span class="aic-target-text">Describe the style, then Apply to design three logos and pick one for the whole site.</span>
+        </span>`;
+      renderSuggestions('logo');
+      return;
+    }
     if (mode === 'add') {
       const block = selectedBlock();
       const label = block ? (block.getAttribute('id') ? `#${block.getAttribute('id')}` : `<${block.tagName.toLowerCase()}>`) : '';
@@ -391,6 +410,11 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
   async function send() {
     const prompt = promptEl.value.trim();
     if (busy) return;
+    if (mode === 'logo') {
+      if (!prompt) return setStatus('Describe the logo you want, or pick an idea below.', 'error');
+      onCreateLogo(prompt);
+      return setStatus('');
+    }
     if (!prompt) return setStatus(mode === 'add' ? 'Describe the section you want to add.' : 'Describe the change you want.', 'error');
     if (mode === 'add') return sendAddSection(prompt);
     const sel = scopeElement();

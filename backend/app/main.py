@@ -16,6 +16,8 @@ from app.models import (
     AiAuditRequest,
     AiEditSelectionRequest,
     AiFixSelectionRequest,
+    RecrawlCompareRequest,
+    GenerateLogosRequest,
     AiCustomizeRequest,
     FixWithAiRequest,
     PhpRestructureRequest,
@@ -91,7 +93,7 @@ async def http_error(request: Request, exc: HTTPException):
 
 
 # Actions that don't change the site, so a locked site still allows them.
-READ_ACTIONS = {"site.open", "site.download", "site.github_push_request"}
+READ_ACTIONS = {"site.ai.recrawl_compare", "site.open", "site.download", "site.github_push_request"}
 
 
 def site_settings(db: Session, project: Project) -> SiteSettings:
@@ -174,6 +176,18 @@ async def list_brands(folder: str = Query(""), principal: Principal = Depends(cu
     entity, _ = brand_scope(db, principal, folder)
     brands = brand_registry.brands_for(entity)
     return {"success": True, "entity": entity, "brands": [brand_registry.public(b) for b in brands]}
+
+
+@app.post("/api/generate-logos")
+async def generate_logos(body: GenerateLogosRequest, request: Request,
+                         principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    if not body.folder or not body.name.strip():
+        return fail("Enter the brand name for the logo.", 400)
+    project = site_action(db, principal, body.folder, "site.generate_logos", request,
+                          {"name": body.name[:60], "style": body.style})
+    return await worker("generate-logos", folder=project.folder, name=body.name, description=body.description or "",
+                        style=body.style, colors=body.colors or "", count=body.count, iconOnly=body.iconOnly,
+                        matchCurrent=body.matchCurrent)
 
 
 @app.post("/api/replace-logos")
@@ -536,6 +550,17 @@ async def ai_fix_selection(body: AiFixSelectionRequest, request: Request,
                           {"page": body.page, "prompt": (body.prompt or "")[:500]})
     return await versioned(db, principal, project, "site.ai.fix_selection", "AI fixed a section from the original",
                            worker("ai-fix-selection", **{**body.model_dump(), "folder": project.folder}))
+
+
+@app.post("/api/recrawl-compare")
+async def recrawl_compare(body: RecrawlCompareRequest, request: Request,
+                          principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    project = site_action(db, principal, body.folder, "site.ai.recrawl" if body.fix else "site.ai.recrawl_compare",
+                          request, {"page": body.page, "fix": body.fix})
+    if not body.fix:  # a comparison only reads: no new version
+        return await worker("recrawl-compare", folder=project.folder, page=body.page, fix=False)
+    return await versioned(db, principal, project, "site.ai.recrawl", "Restored missing sections from the original",
+                           worker("recrawl-compare", folder=project.folder, page=body.page, fix=True))
 
 
 @app.post("/api/ai-edit-selection")

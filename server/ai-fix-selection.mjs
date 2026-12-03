@@ -8,6 +8,7 @@ import { loadEnvKey, openAiChat } from './openai-generate.mjs';
 import { generateImage, referenceFromFile } from './gemini-image.mjs';
 import { localImageFile } from './image-fit.mjs';
 import { listPages } from './site-utils.mjs';
+import { ensureAnimationAssets, usesAnimation, PRESET_NAMES } from './animation-presets.mjs';
 import { detectSiteOrigin, loadCloneMeta, pageFileToOriginalUrl } from './site-origin.mjs';
 
 const FIX_CSS = 'assets/css/cloner-selection-fix.css';
@@ -496,7 +497,14 @@ async function aiRewriteElement({ selection, prompt, newSrc }) {
   const apiKey = loadEnvKey();
   if (!apiKey) throw new Error('OPENAI_API_KEY not found in .env');
   const system = `You edit exactly one HTML element from a cloned website.
-Return JSON: {"fixedOuterHTML":"<same root tag>...</same root tag>","summary":"one sentence"}
+Return JSON: {"fixedOuterHTML":"<same root tag>...</same root tag>","summary":"one sentence","extraCss":"optional"}
+ANIMATIONS: when the user asks to animate something, add classes to the element (or its children), do not use inline JS.
+- Add "cl-anim" plus ONE preset: ${PRESET_NAMES.filter((n) => !n.startsWith('cl-hover')).join(', ')}.
+- Add "cl-on-scroll" to start the animation when the element scrolls into view.
+- Hover effects need no cl-anim: cl-hover-lift, cl-hover-zoom, cl-hover-glow, cl-hover-tilt, cl-hover-underline.
+- Tune with inline custom properties on the element: style="--cl-duration:1.2s;--cl-delay:.2s;--cl-count:infinite;--cl-ease:ease-in-out".
+- For an effect no preset covers, put @keyframes and rules in "extraCss", named with the prefix cl-custom- and applied through a class you add to the element (e.g. cl-custom-wave). Never restyle other site selectors there.
+- Stagger lists by giving each child a growing --cl-delay.
 Rules:
 - Change only what the user asked (text, image, logo, video, link, colors, or nearby wording).
 - Keep the root tag, classes, ids, and data-cloner-id unless the user asks to change them.
@@ -564,6 +572,7 @@ export async function editSelectionWithAI(siteDir, {
 
   let fixedOuter = selection.outerHTML;
   let summary = 'Updated the selected element.';
+  let animationCss = '';
   const promptIsOnlyUrl = !note || note === linkedUrl;
   if (newSrc && promptIsOnlyUrl) {
     fixedOuter = setMediaSrc(selection.outerHTML, newSrc);
@@ -572,6 +581,7 @@ export async function editSelectionWithAI(siteDir, {
     const ai = await aiRewriteElement({ selection, prompt: note, newSrc });
     fixedOuter = unwrapReplacementOuter(ai.fixedOuterHTML || '');
     summary = ai.summary || summary;
+    animationCss = ai.extraCss || '';
     if (newSrc && fixedOuter && !fixedOuter.includes(newSrc)) {
       fixedOuter = setMediaSrc(fixedOuter, newSrc);
     }
@@ -581,7 +591,10 @@ export async function editSelectionWithAI(siteDir, {
   if (!fixedOuter) throw new Error('AI did not return an updated element.');
 
   let cloneHtml = repairNestedDocumentTags(fs.readFileSync(pagePath, 'utf8'));
-  const updatedHtml = replaceSectionInHtml(cloneHtml, selection, fixedOuter);
+  let updatedHtml = replaceSectionInHtml(cloneHtml, selection, fixedOuter);
+  if (usesAnimation(fixedOuter, animationCss)) {
+    updatedHtml = ensureAnimationAssets(siteDir, updatedHtml, page, { customCss: animationCss });
+  }
   fs.writeFileSync(pagePath, repairNestedDocumentTags(updatedHtml));
 
   const applied = { page, summary, includes: 0, globalPages: 0 };

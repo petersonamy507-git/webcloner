@@ -33,6 +33,17 @@ class UseBrandImageRequest(BaseModel):
     file: str
 
 
+class GenerateLogosRequest(BaseModel):
+    folder: str
+    name: str
+    description: Optional[str] = ""
+    style: str = "modern"
+    colors: Optional[str] = ""
+    count: int = 3
+    iconOnly: bool = False
+    matchCurrent: bool = True
+
+
 class ReplaceLogosRequest(BaseModel):
     folder: str
     logoPath: str
@@ -118,6 +129,12 @@ class AiFixSelectionRequest(BaseModel):
     selection: dict[str, Any] = Field(default_factory=dict)
     prompt: Optional[str] = None
     useAI: bool = True
+
+
+class RecrawlCompareRequest(BaseModel):
+    folder: str
+    page: str = "index.html"
+    fix: bool = False
 
 
 class AiEditRequest(BaseModel):

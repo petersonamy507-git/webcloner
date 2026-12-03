@@ -3,6 +3,7 @@ import { rangeProgress, reportProgress } from './progress.mjs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import { attachDataSaver, writeRuntimeShim, injectShimTag } from './runtime-shim.mjs';
 import { MIME_EXT, postProcessAllPages } from './clone-postprocess.mjs';
 import {
   completeChoosers,
@@ -519,6 +520,7 @@ export async function puppeteerClone(url, folderName, options = {}) {
       req.continue();
     });
     attachAssetSaver(tab, outputDir, pageOrigin, saved, stats);
+    attachDataSaver(tab, outputDir);
     return tab;
   };
 
@@ -588,6 +590,7 @@ export async function puppeteerClone(url, folderName, options = {}) {
     });
 
     reportProgress(80, 'Saving pages');
+    const useShim = writeRuntimeShim(outputDir);
     // Phase 5: Rewrite internal links and save
     for (const { sourcePath, html } of processed) {
       const crawlUrl = [...pageEntries.keys()].find((url) => {
@@ -598,6 +601,7 @@ export async function puppeteerClone(url, folderName, options = {}) {
 
       let finalHtml = rewritePageLinks(html, finalUrl, pageOrigin, pageMap, sourcePath);
       finalHtml = rewriteFormActions(finalHtml, finalUrl, pageOrigin, pageMap, sourcePath);
+      if (useShim) finalHtml = injectShimTag(finalHtml, sourcePath);
 
       const fullPath = path.join(outputDir, sourcePath);
       const doctype = finalHtml.includes('<!DOCTYPE') ? '' : '<!DOCTYPE html>\n';

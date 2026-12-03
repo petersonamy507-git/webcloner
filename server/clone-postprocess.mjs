@@ -1,3 +1,4 @@
+import { stripThirdPartyWidgets } from './widget-strip.mjs';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -178,6 +179,7 @@ function sanitizeHtml(html) {
   out = stripSlickRuntime(out);
   out = patchSliderScripts(out);
   out = relocateOrphanStyles(out);
+  out = stripThirdPartyWidgets(out);
   return out;
 }
 
@@ -640,6 +642,12 @@ export async function postProcessClone({ outputDir, pageUrl, html, preSaved = ne
   });
   $('link').each((_, el) => rewriteAttrs(el, ['href'], true));
   $('script').each((_, el) => rewriteAttrs(el, ['src'], true));
+  // Remote scripts/styles that stay remote are fetched in no-cors mode: a crossorigin or
+  // integrity attribute makes the browser refuse them when the host sends no CORS headers.
+  $('script[src], link[rel="stylesheet"]').each((_, el) => {
+    $(el).removeAttr('crossorigin');
+    $(el).removeAttr('integrity');
+  });
   $('video').each((_, el) => rewriteAttrs(el, ['src', 'poster']));
   $('a[href]').each((_, el) => {
     const href = $(el).attr('href');
