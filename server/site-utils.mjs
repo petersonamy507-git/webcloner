@@ -1,3 +1,4 @@
+import { createRecolor, recolorCss, recolorHtml, themeOverrideCss, dropOldThemeEdits } from './theme-engine.mjs';
 import fs from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
@@ -124,67 +125,6 @@ export function withContrast(color, background, min = 4.5) {
   const dark = contrastRatio('#111111', bg);
   const light = contrastRatio('#ffffff', bg);
   return dark >= light ? '#111111' : '#ffffff';
-}
-
-function replaceColorEverywhere(text, from, to) {
-  if (!from || !to || normalizeHex(from) === normalizeHex(to)) return { text, count: 0 };
-  let count = 0;
-  let result = text;
-  const fromNorm = normalizeHex(from);
-  const toNorm = normalizeHex(to);
-
-  result = result.replace(new RegExp(fromNorm.replace('#', '\\#'), 'gi'), () => { count++; return toNorm; });
-
-  const { r, g, b } = hexToRgbParts(fromNorm);
-  const { r: nr, g: ng, b: nb } = hexToRgbParts(toNorm);
-  const rgbVariants = [
-    [new RegExp(`rgb\\(\\s*${r}\\s*,\\s*${g}\\s*,\\s*${b}\\s*\\)`, 'gi'), `rgb(${nr}, ${ng}, ${nb})`],
-    [new RegExp(`rgba\\(\\s*${r}\\s*,\\s*${g}\\s*,\\s*${b}\\s*,`, 'gi'), `rgba(${nr}, ${ng}, ${nb},`],
-  ];
-  for (const [re, rep] of rgbVariants) {
-    result = result.replace(re, () => { count++; return rep; });
-  }
-  return { text: result, count };
-}
-
-function applyColorMapping(text, mapping) {
-  const pairs = Object.entries(mapping)
-    .map(([from, to]) => ({ from: normalizeHex(from), to: normalizeHex(to) }))
-    .filter((pair) => pair.from && pair.to && pair.from !== pair.to);
-  if (!pairs.length) return { text, count: 0 };
-
-  let result = text;
-  let count = 0;
-  const staged = pairs.map((pair, index) => ({
-    ...pair,
-    hexToken: `\u0000H${index}\u0000`,
-    rgbToken: `\u0000R${index}\u0000`,
-    rgbaToken: `\u0000A${index}\u0000`,
-  }));
-
-  for (const item of staged) {
-    result = result.replace(new RegExp(item.from.replace('#', '\\#'), 'gi'), () => {
-      count += 1;
-      return item.hexToken;
-    });
-    const { r, g, b } = hexToRgbParts(item.from);
-    result = result.replace(new RegExp(`rgba\\(\\s*${r}\\s*,\\s*${g}\\s*,\\s*${b}\\s*,`, 'gi'), () => {
-      count += 1;
-      return item.rgbaToken;
-    });
-    result = result.replace(new RegExp(`rgb\\(\\s*${r}\\s*,\\s*${g}\\s*,\\s*${b}\\s*\\)`, 'gi'), () => {
-      count += 1;
-      return item.rgbToken;
-    });
-  }
-
-  for (const item of staged) {
-    const { r, g, b } = hexToRgbParts(item.to);
-    result = result.split(item.hexToken).join(item.to);
-    result = result.split(item.rgbToken).join(`rgb(${r}, ${g}, ${b})`);
-    result = result.split(item.rgbaToken).join(`rgba(${r}, ${g}, ${b},`);
-  }
-  return { text: result, count };
 }
 
 function injectOverridesLink(siteDir) {
@@ -338,51 +278,24 @@ function themeAssetHref(pageFile) {
 }
 
 function linkSiteTheme(siteDir) {
-  const marker = 'cloner-site-theme.css';
   for (const file of themeContentFiles(siteDir)) {
     const filePath = path.join(siteDir, file);
     if (!fs.existsSync(filePath)) continue;
-    let html = fs.readFileSync(filePath, 'utf8');
-    if (html.includes(marker) || !html.includes('</head>')) continue;
+    const html = fs.readFileSync(filePath, 'utf8');
+    if (!html.includes('</head>')) continue;
     const href = file.endsWith('.php') ? '/assets/css/cloner-site-theme.css' : themeAssetHref(file);
-    html = html.replace('</head>', `  <link rel="stylesheet" href="${href}">\n</head>`);
-    fs.writeFileSync(filePath, html);
+    const tag = `<link rel="stylesheet" href="${href}?v=${Date.now()}">`;
+    let next = html.replace(/[ \t]*<link\b[^>]*cloner-site-theme\.css[^>]*>\n?/g, '');
+    const edits = /<link\b[^>]*cloner-ai-edits\.css/.exec(next);
+    next = edits ? `${next.slice(0, edits.index)}${tag}\n  ${next.slice(edits.index)}` : next.replace('</head>', () => `  ${tag}\n</head>`);
+    fs.writeFileSync(filePath, next);
   }
 }
 
-function writeSiteTheme(siteDir, theme, commonClasses = []) {
-  const background = normalizeHex(theme.background) || '#ffffff';
-  const primary = normalizeHex(theme.primary) || '#1d4ed8';
-  const secondary = normalizeHex(theme.secondary) || primary;
-  const text = withContrast(theme.text || '#111111', background);
-  const heading = withContrast(primary, background);
-  const accent = withContrast(theme.accent || primary, background);
-  const onPrimary = withContrast('#ffffff', primary);
-  const onSecondary = withContrast('#ffffff', secondary);
-  const buttonClasses = commonClasses.filter((c) => /btn|button/i.test(c) && !THEME_FORM_CLASSES.has(c) && !/close/i.test(c));
-  const bgClasses = commonClasses.filter((c) => /^bg_/i.test(c));
-  const buttonSel = [
-    'button',
-    '.btn',
-    'input[type="submit"]',
-    'input[type="button"]',
-    ...buttonClasses.flatMap((c) => [`.${c}`, `button.${c}`, `.button_wrap .${c}`, `.${c}:hover`, `button.${c}:hover`]),
-  ].join(', ');
-  const lines = [
-    '/* Site theme — full page */',
-    `body { background-color: ${background} !important; color: ${text} !important; }`,
-    `h1, h2, h3, h4, h5, h6 { color: ${heading} !important; }`,
-    `header, nav, footer, .header_wrap, .navbar, .footer { background-color: ${secondary} !important; color: ${onSecondary} !important; }`,
-    `header a, nav a, .header_wrap a, .navbar a, footer a, .footer a { color: ${onSecondary} !important; }`,
-    `${buttonSel} { background-color: ${primary} !important; border-color: ${primary} !important; color: ${onPrimary} !important; }`,
-  ];
-  if (bgClasses.length) {
-    lines.push(`${bgClasses.map((c) => `.${c}`).join(', ')} { background-color: ${secondary} !important; color: ${onSecondary} !important; }`);
-  }
-  lines.push(`a { color: ${accent}; }`);
+function writeSiteTheme(siteDir, original, theme) {
   const cssDir = path.join(siteDir, 'assets/css');
   fs.mkdirSync(cssDir, { recursive: true });
-  fs.writeFileSync(path.join(cssDir, 'cloner-site-theme.css'), `${lines.join('\n')}\n`);
+  fs.writeFileSync(path.join(cssDir, 'cloner-site-theme.css'), themeOverrideCss(original, theme));
   linkSiteTheme(siteDir);
 }
 
@@ -413,44 +326,52 @@ export function applyTheme(siteDir, input) {
     if (from && to && from !== to) mapping[from] = to;
   }
 
-  let replacements = 0;
+  const stats = { count: 0 };
   let filesChanged = 0;
 
-  if (Object.keys(mapping).length) {
-    for (const file of collectCssFiles(siteDir)) {
-      if (file.includes('cloner-theme-overrides.css') || file.includes('cloner-ai-page-theme.css') || file.includes('cloner-ai-fix.css')) continue;
-      let css = fs.readFileSync(file, 'utf8');
-      const kept = [];
-      const parked = css.replace(/\/\* cloner-logo-size \*\/[\s\S]*?\/\* \/cloner-logo-size \*\//g, (block) => {
-        const token = `\u0000LOGO${kept.length}\u0000`;
-        kept.push(block);
-        return token;
-      });
-      const result = applyColorMapping(parked, mapping);
-      result.text = kept.reduce((text, block, index) => text.replace(`\u0000LOGO${index}\u0000`, block), result.text);
-      if (result.count) {
-        replacements += result.count;
-        fs.writeFileSync(file, result.text);
-        filesChanged++;
-      }
-    }
-
-    for (const file of themeContentFiles(siteDir)) {
-      const filePath = path.join(siteDir, file);
-      if (!fs.existsSync(filePath)) continue;
-      const html = fs.readFileSync(filePath, 'utf8');
-      const result = applyColorMapping(html, mapping);
-      if (result.count) {
-        replacements += result.count;
-        fs.writeFileSync(filePath, result.text);
-        filesChanged++;
-      }
+  const editsCss = path.join(siteDir, 'assets/css/cloner-ai-edits.css');
+  if (Object.keys(mapping).length && fs.existsSync(editsCss)) {
+    const css = fs.readFileSync(editsCss, 'utf8');
+    const kept = dropOldThemeEdits(css);
+    if (kept !== css) {
+      fs.writeFileSync(editsCss, kept);
+      filesChanged++;
     }
   }
 
+  if (Object.keys(mapping).length) {
+    const recolor = createRecolor(sources, next);
+    const rewrite = (filePath, transform) => {
+      const before = fs.readFileSync(filePath, 'utf8');
+      const after = transform(before, recolor, stats);
+      if (after === before) return;
+      fs.writeFileSync(filePath, after);
+      filesChanged++;
+    };
+    for (const file of collectCssFiles(siteDir)) {
+      if (/cloner-(site-theme|theme-overrides|ai-page-theme|ai-fix)\.css$/.test(file)) continue;
+      rewrite(file, recolorCss);
+    }
+    // Stylesheets the pages load from external/ are part of the look too.
+    for (const { file } of listPages(siteDir)) {
+      const html = fs.readFileSync(path.join(siteDir, file), 'utf8');
+      for (const [, href] of html.matchAll(/<link\b[^>]*href=["']([^"':?#]*external\/[^"'?#]+\.css)/gi)) {
+        const full = path.resolve(siteDir, href.startsWith('/') ? `.${href}` : path.join(path.dirname(file), href));
+        if (full.startsWith(path.resolve(siteDir) + path.sep) && fs.existsSync(full) && !/bootstrap|font/i.test(full)) rewrite(full, recolorCss);
+      }
+    }
+    for (const file of themeContentFiles(siteDir)) {
+      const filePath = path.join(siteDir, file);
+      if (fs.existsSync(filePath)) rewrite(filePath, recolorHtml);
+    }
+    writeSiteTheme(siteDir, current.original || sources, next);
+    const old = path.join(siteDir, 'assets/css/cloner-theme-overrides.css');
+    if (fs.existsSync(old)) fs.writeFileSync(old, '/* Reset: the site theme changed. */\n');
+  }
+  const replacements = stats.count;
+
   // A previous "Fix with AI" theme writes hard-coded !important colors here, linked after
   // the site CSS. Left in place it overrides every later theme change, so reset it.
-  // (Fix with AI rewrites this file right after applyTheme with the new colors.)
   const pageThemeCss = path.join(siteDir, 'assets/css/cloner-ai-page-theme.css');
   if (fs.existsSync(pageThemeCss)) {
     fs.writeFileSync(pageThemeCss, '/* Reset: the site theme changed. */\n');
@@ -465,7 +386,7 @@ export function applyTheme(siteDir, input) {
   };
   fs.writeFileSync(getThemePath(siteDir), JSON.stringify(themeOut, null, 2));
 
-  return { theme: themeOut, filesChanged, replacements, mapping };
+  return { theme: themeOut, previous: sources, filesChanged, replacements, mapping };
 }
 
 function isCatMenuBinder(html) {

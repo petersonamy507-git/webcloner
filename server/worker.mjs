@@ -12,6 +12,7 @@ import { MAX_PAGES } from './crawl-utils.mjs';
 import { WebsiteCloner } from './WebsiteCloner.mjs';
 import { repairCloneAssets, repairCorruptedAssets, repairMissingLocalFiles, repairUiFidelity } from './clone-postprocess.mjs';
 import { loadTheme, extractTheme, applyTheme, createPage } from './site-utils.mjs';
+import { recolorBanners } from './theme-banners.mjs';
 import { generatePageWithAI } from './openai-generate.mjs';
 import { customizeSiteWithAI } from './ai-customize.mjs';
 import { auditAndFixClonedSite } from './ai-audit.mjs';
@@ -162,6 +163,7 @@ async function handleThemePost(input) {
   const dir = siteDir(input.folder);
   if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
   const result = applyTheme(dir, input.theme || input);
+  if (result.filesChanged) await recolorBanners(dir, result.previous, result.theme);
   return { success: true, ...result };
 }
 

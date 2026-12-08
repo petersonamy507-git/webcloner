@@ -2,6 +2,7 @@
  * Describe a problem in plain language. The model reads the page HTML and
  * matching CSS, then applies theme colors, CSS rules, and style updates.
  */
+import { keepImages } from './css-guard.mjs';
 import fs from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
@@ -11,7 +12,6 @@ import { applyTheme, contrastRatio, extractTheme, listPages, loadTheme, removeRe
 const FIX_MODELS = [OPENAI_CHAT_MODEL, OPENAI_FALLBACK_MODEL].filter((m, i, all) => all.indexOf(m) === i);
 
 const FIX_CSS = 'assets/css/cloner-ai-fix.css';
-const PAGE_THEME_CSS = 'assets/css/cloner-ai-page-theme.css';
 const STYLE_PROPS = new Set([
   'width', 'height', 'max-width', 'max-height', 'min-width', 'min-height',
   'object-fit', 'object-position', 'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
@@ -335,70 +335,6 @@ function separateColorAndBackground(rule) {
   return rule.replace(color[0], color[0].replace(color[1], next));
 }
 
-function writeFullPageTheme(siteDir, theme) {
-  const colors = readableTheme(theme);
-  const { primary, secondary, accent, background, text, heading, onPrimary, onSecondary, outline } = colors;
-  const css = `/* Full-page theme. Text is always contrasted with the surface behind it. */
-body {
-  background-color: ${background} !important;
-  color: ${text} !important;
-}
-h1, h2, h3, h4, h5, h6 {
-  color: ${heading} !important;
-}
-p, li, label, td, th, span {
-  color: ${text} !important;
-}
-a, a span {
-  color: ${accent} !important;
-}
-header, .header, .main_header, .header-main, nav, .navbar, .nav-bar, .top-bar,
-footer, .footer, .main_footer, .site-footer {
-  background-color: ${secondary} !important;
-  color: ${onSecondary} !important;
-}
-header h1, header h2, header h3, header h4, header h5, header h6,
-.header h1, .header h2, .header h3, .main_header h1, .main_header h2, .main_header h3,
-nav h1, nav h2, nav h3, .navbar h1, .navbar h2, .navbar h3,
-footer h1, footer h2, footer h3, footer h4, .footer h1, .footer h2, .footer h3 {
-  color: ${onSecondary} !important;
-}
-header p, header li, header label, header span, header a,
-.header p, .header li, .header span, .header a,
-.main_header p, .main_header li, .main_header span, .main_header a,
-nav p, nav li, nav span, nav a, .navbar p, .navbar li, .navbar span, .navbar a,
-footer p, footer li, footer span, footer a, .footer p, .footer li, .footer span, .footer a {
-  color: ${onSecondary} !important;
-}
-button, .btn, a.btn, a[class*="btn"], button[class*="btn"],
-input[type="submit"], input[type="button"], .cta a, .cta button {
-  background-color: ${primary} !important;
-  border-color: ${primary} !important;
-  color: ${onPrimary} !important;
-}
-button span, .btn span, a.btn span, a[class*="btn"] span {
-  color: ${onPrimary} !important;
-}
-.btn-outline, a.btn-outline, button.btn-outline {
-  background-color: transparent !important;
-  color: ${outline} !important;
-  border-color: ${outline} !important;
-}
-blockquote, .accent, .highlight, .primary-color {
-  color: ${accent} !important;
-}
-`;
-  const cssDir = path.join(siteDir, 'assets/css');
-  fs.mkdirSync(cssDir, { recursive: true });
-  fs.writeFileSync(path.join(siteDir, PAGE_THEME_CSS), css);
-  return linkStylesheet(siteDir, PAGE_THEME_CSS, 'cloner-ai-page-theme.css');
-}
-
-/** Site-wide layer (header, footer, nav, buttons, links, headings) for the theme saved in theme.json. */
-export function applyFullPageTheme(siteDir, theme) {
-  return writeFullPageTheme(siteDir, readableTheme(theme));
-}
-
 function applyStyleUpdates(siteDir, updates) {
   let changed = 0;
   if (!updates.length) return changed;
@@ -425,7 +361,7 @@ function applyStyleUpdates(siteDir, updates) {
 }
 
 export function applyFixPlan(siteDir, plan) {
-  const cssRules = sanitizeCssRules(plan.cssRules).map(separateColorAndBackground);
+  const cssRules = sanitizeCssRules(plan.cssRules).map((rule) => keepImages(separateColorAndBackground(rule)));
   const styleUpdates = sanitizeUpdates(plan.styleUpdates).map((update) => ({
     ...update,
     style: separateColorAndBackground(update.style),
@@ -443,7 +379,7 @@ export function applyFixPlan(siteDir, plan) {
       text: theme.text || current.text || '#111111',
     });
     applyTheme(siteDir, { ...current, ...fullTheme });
-    applied.pagesLinked += writeFullPageTheme(siteDir, fullTheme);
+    applied.pagesLinked += listPages(siteDir).length;
     applied.theme = true;
   }
 

@@ -7,12 +7,16 @@
  */
 import { linkAnimationReplay } from './animation-replay.mjs';
 import fs from 'fs';
+import { keepImages } from './css-guard.mjs';
+import { THEME_REQUEST } from './theme-engine.mjs';
+import { recolorBanners } from './theme-banners.mjs';
+import { translationTarget, translateSite } from './translate-site.mjs';
 import path from 'path';
 import * as cheerio from 'cheerio';
 import { loadEnvKey, openAiChat } from './openai-generate.mjs';
 import { generateImage, referenceFromFile } from './gemini-image.mjs';
 import { localImageFile } from './image-fit.mjs';
-import { listPages } from './site-utils.mjs';
+import { listPages, loadTheme, applyTheme } from './site-utils.mjs';
 import { extractSectionHtml, stripEditorAttrs } from './ai-fix-selection.mjs';
 
 const EDIT_CSS = 'assets/css/cloner-ai-edits.css';
@@ -54,9 +58,10 @@ function rawSourceFor(html, selection) {
 
 function selectorsFor(selection) {
   if (!selection) return [];
+  const max = selection.tag ? 8 : 20;
   const list = [];
   if (selection.elementId) list.push(`#${selection.elementId}`);
-  String(selection.classes || '').split(/\s+/).filter((c) => c && !c.startsWith('cloner')).slice(0, 8)
+  String(selection.classes || '').split(/\s+/).filter((c) => c && !c.startsWith('cloner')).slice(0, max)
     .forEach((c) => list.push(`.${c}`));
   return list;
 }
@@ -87,6 +92,18 @@ function relatedCss(siteDir, selection) {
   };
   walk(siteDir);
   return hits.join('\n');
+}
+
+/** A selection-like description of the header/footer when the request names it, so its real classes and CSS are known. */
+function namedAreas(html, prompt) {
+  const $ = cheerio.load(html);
+  const areas = [];
+  if (/\b(header|navbar|nav|menu|logo)\b/i.test(prompt)) areas.push($('header').first().length ? $('header').first() : $('nav').first());
+  if (/\bfooter\b/i.test(prompt)) areas.push($('footer').first());
+  const classes = areas.flatMap((area) => area.add(area.find('[class]')).toArray()
+    .flatMap((el) => String($(el).attr('class') || '').split(/\s+/)))
+    .filter((c) => c && !/^(col|row|d-|m[trblxy]?-|p[trblxy]?-|fa$|icon$|container)/.test(c));
+  return { html: areas.map((a) => $.html(a).slice(0, 5000)).join('\n'), classes: [...new Set(classes)].slice(0, 20).join(' ') };
 }
 
 /**
@@ -147,6 +164,8 @@ Rules:
 - Put visual changes (colors, spacing, fonts, sizes, animations, dark designs) in "css" as new rules. When a unique selector is given, scope every rule to it; never style bare shared classes like .row, .container or .btn on their own, or the change would spread across the site. Use @keyframes in "css" for animations. Use !important only when needed to win over existing rules.
 - Animations must be clearly visible to a person, not subtle tints. For hover effects, first read the existing :hover rules in the CSS reference: if the site already changes the background or colour instantly on hover, that hides your effect, so override it on :hover (with !important) back to the resting value and let your animation carry the hover colour. For a sliding fill, use a ::before/::after layer in the full, solid hover colour (never a faint rgba overlay) with position:absolute, z-index:-1, inside an element with position:relative, overflow:hidden and isolation:isolate, and move it with "transition: transform" so it also slides back out.
 - When a new animation replaces an earlier one on the same element, override the earlier properties explicitly.
+- A background colour change to an area such as the header must also cover the wrappers inside it that paint their own background, and keep its text, links and icons readable. Use background-color, never the "background" shorthand, and never remove or cover an existing image or background image unless asked.
+- Moving something (e.g. centring the logo) is a layout change: adjust the flex/grid/width of its containers so it really ends up there without overlapping the menu or buttons, on desktop and mobile.
 - Use "edits" for text, structure, images and attributes.
 - Never add <script>, inline event handlers (onclick=...), javascript: links, iframes, objects or embeds.
 - To use one of the workspace assets, write {{asset:ID}} where its URL goes (in HTML src/href or CSS url()). The server turns it into the right path.
@@ -166,11 +185,12 @@ function buildUserText({ page, prompt, selection, sourceExcerpt, pageExcerpt, cs
       `${selection.width && selection.height ? ` shown at ${selection.width}x${selection.height}px` : ''}`);
   }
   if (selection?.selectorPath) {
-    parts.push(`Unique CSS selector for the selected element: ${selection.selectorPath}\nScope every new CSS rule to this selector (or its descendants) so only the selected element changes.`);
+    parts.push(`Unique CSS selector for the selected element: ${selection.selectorPath}
+First decide what the request is about. If it is about the selected element ("this", "it", or no part is named), scope every new CSS rule to this selector (or its descendants). If it names a different or larger part (the header, footer, menu, logo, a section, the whole site or theme), the selection is only where the user happened to click: target the part they named, using its real selectors from the SOURCE.`);
   }
   if (sourceExcerpt) parts.push(`SOURCE ${page} (the selected element, exactly as in the file):\n${sourceExcerpt}`);
   if (pageExcerpt) parts.push(`SOURCE ${page}${selection ? ' (rest of the page)' : ''}:\n${pageExcerpt}`);
-  if (cssContext) parts.push(`Existing CSS for the selection (read-only, for reference):\n${cssContext}`);
+  if (cssContext) parts.push(`Existing CSS for the parts involved (read-only, for reference):\n${cssContext}`);
   parts.push(assets.length
     ? `Workspace assets you may use:\n${assets.map((a) => `- {{asset:${a.id}}} ${a.kind} "${a.fileName}"`).join('\n')}`
     : 'Workspace assets: none.');
@@ -375,6 +395,26 @@ function imageSizeLock(sel, note, css) {
   return `/* keep the image at its previous size */\n${target} { width: min(${w}px, 100%); height: auto; aspect-ratio: ${w} / ${h}; object-fit: cover; }`;
 }
 
+/** "Change the website theme to green": the AI only picks the colours; the theme engine applies them everywhere. */
+async function aiChangeTheme(siteDir, apiKey, note, images) {
+  const current = loadTheme(siteDir);
+  const roles = ['primary', 'secondary', 'accent', 'background', 'text'];
+  const plan = await askModel(apiKey, `Request: ${note}\nCurrent theme: ${JSON.stringify(Object.fromEntries(roles.map((r) => [r, current[r]])))}`, images,
+    `You choose a website's theme colors. Return JSON only: {"primary":"#rrggbb","secondary":"#rrggbb","accent":"#rrggbb","background":"#rrggbb","text":"#rrggbb","summary":"one sentence"}.
+primary = buttons and brand color; accent = highlights; secondary = header and footer background; background = page and section background; text = body text.
+For a general theme change, set primary and accent to the new colors and secondary to a deep or soft shade that suits them. Keep background and text at their current values unless the request asks for a dark/light look or names them. Keep contrast readable.`);
+  const theme = Object.fromEntries(roles.filter((r) => /^#[0-9a-f]{6}$/i.test(plan[r] || '')).map((r) => [r, plan[r].toLowerCase()]));
+  const result = applyTheme(siteDir, theme);
+  if (result.filesChanged) await recolorBanners(siteDir, result.previous, result.theme);
+  return {
+    success: true,
+    changed: result.filesChanged > 0,
+    summary: result.filesChanged ? (plan.summary || 'Theme applied across the whole site.') : 'The site already uses those colors.',
+    filesChanged: ['assets/css/cloner-site-theme.css'],
+    assetsUsed: [],
+  };
+}
+
 export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', images = [], selection = null, assets = [] }) {
   const note = String(prompt || '').trim();
   if (!note) throw new Error('Describe the change you want.');
@@ -385,14 +425,18 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
 
   const html = fs.readFileSync(pageTarget.full, 'utf8');
   const sel = selection && (selection.outerHTML || selection.elementId || selection.tag) ? selection : null;
+  const language = translationTarget(note);
+  if (language) return translateSite(siteDir, language);
+  if (THEME_REQUEST.test(note)) return aiChangeTheme(siteDir, apiKey, note, images);
   const sourceExcerpt = rawSourceFor(html, sel);
+  const areas = namedAreas(html, note);
   const context = {
     page: pageTarget.rel,
     prompt: note,
     selection: sel,
     sourceExcerpt,
     pageExcerpt: pageExcerptFor(html, Boolean(sourceExcerpt)),
-    cssContext: relatedCss(siteDir, sel),
+    cssContext: [relatedCss(siteDir, sel), areas.classes ? relatedCss(siteDir, { classes: areas.classes }) : ''].filter(Boolean).join('\n'),
     assets,
     siteImages: siteImageCatalog(siteDir, pageTarget.rel),
   };
@@ -454,7 +498,9 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
     fs.writeFileSync(full, text);
   }
   const filesChanged = [...result.files.keys()];
-  const sizeLock = imageSizeLock(sel, note, result.css);
+  result.css = keepImages(result.css, note);
+  // Only when the picture itself was swapped; moving or animating an image must not crop it.
+  const sizeLock = result.files.size ? imageSizeLock(sel, note, result.css) : '';
   if (sizeLock) result.css = `${sizeLock}\n${result.css || ''}`.trim();
   if (result.css) {
     const cssPath = path.join(siteDir, EDIT_CSS);

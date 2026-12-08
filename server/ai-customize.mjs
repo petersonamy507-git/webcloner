@@ -1,10 +1,11 @@
+import { recolorBanners } from './theme-banners.mjs';
+import { keepImages } from './css-guard.mjs';
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import * as cheerio from 'cheerio';
 import { loadEnvKey, openAiChatBody, OPENAI_CHAT_MODEL, OPENAI_FALLBACK_MODEL, OPENAI_TIMEOUT_MS } from './openai-generate.mjs';
 import { loadTheme, applyTheme, extractTheme, listPages } from './site-utils.mjs';
-import { applyFullPageTheme } from './fix-with-ai.mjs';
 
 const ASSISTANT_MODEL = OPENAI_CHAT_MODEL;
 
@@ -394,8 +395,8 @@ export async function customizeSiteWithAI(siteDir, { prompt, logoUrl, logoBase64
   const recolorLogo = promptRecolorsLogoToTheme(prompt) || ai.recolorLogoToTheme === true;
 
   if (!keepTheme && ai.theme && Object.keys(ai.theme).length) {
-    applyTheme(siteDir, ai.theme);
-    applyFullPageTheme(siteDir, loadTheme(siteDir));
+    const result = applyTheme(siteDir, ai.theme);
+    if (result.filesChanged) await recolorBanners(siteDir, result.previous, result.theme);
     applied.theme = true;
   }
 
@@ -422,7 +423,7 @@ export async function customizeSiteWithAI(siteDir, { prompt, logoUrl, logoBase64
     applied.logos += updateIncludeLogos(siteDir, finalLogo, oldSources);
   }
 
-  const cssRules = keepTheme ? [] : (ai.cssRules || []).filter((rule) => !/logo/i.test(rule));
+  const cssRules = keepTheme ? [] : (ai.cssRules || []).filter((rule) => !/logo/i.test(rule)).map((rule) => keepImages(rule, prompt));
   if (promptResizesLogo(prompt)) {
     applyHeaderLogoSize(siteDir);
     applied.logoResized = true;
