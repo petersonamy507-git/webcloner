@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { generateImage, aspectRatioFor } from './gemini-image.mjs';
 import { originalBox } from './image-fit.mjs';
+import { trimLogos } from './logo-trim.mjs';
 
 const attrOf = (tag, name) => (tag.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i')) || [])[1] || '';
 
@@ -17,7 +18,7 @@ export function currentLogoBox(siteDir) {
       const identity = `${attrOf(tag, 'class')} ${attrOf(tag, 'id')} ${attrOf(tag, 'alt')} ${attrOf(tag, 'src')}`;
       if (!/\blogo\b|logo[-_.]/i.test(identity) || /pay-logo|payment|sprite|favicon|social|flag/i.test(identity)) continue;
       const box = originalBox(siteDir, page, tag, attrOf);
-      if (box?.width && box?.height) return { width: Math.round(box.width), height: Math.round(box.height) };
+      if (box?.width > 8 && box?.height > 8) return { width: Math.round(box.width), height: Math.round(box.height) };
     }
   }
   return null;
@@ -44,6 +45,8 @@ function buildPrompt({ name, description, style, colors, variant, iconOnly, box 
     `Design a professional vector-style logo for a brand named "${name}".`,
     description ? `The business: ${description}.` : '',
     `Style: ${styleText}. Concept: ${angles[variant % angles.length]}.`,
+    box ? `IMPORTANT: the drawn artwork itself (not just the canvas) must be about ${(box.width / box.height).toFixed(1)} times as wide as it is tall.` : '',
+    box && box.width / box.height < 2.2 ? 'So never set the name on one long line. Put a tall symbol on the left spanning the full height, and the name beside it split over two large lines; or a large symbol with the name below on two lines.' : '',
     colors ? `Use this colour palette: ${colors}.` : 'Choose a tasteful 1-3 colour palette.',
     iconOnly ? 'Icon / symbol only, no text.' : `The text must read exactly "${name}", spelled correctly.`,
     box ? `The canvas is ${aspectRatioFor(box)} (the same shape as the website's current logo, ${box.width}x${box.height}px): lay the logo out to fill that shape with only a small margin.` : '',
@@ -77,5 +80,5 @@ export async function generateLogos(siteDir, {
     const reason = results.find((r) => r.status === 'rejected')?.reason;
     throw new Error(reason?.message || 'Could not generate a logo. Try again.');
   }
-  return { success: true, logos, matchedSize: box };
+  return { success: true, logos: await trimLogos(siteDir, logos), matchedSize: box };
 }

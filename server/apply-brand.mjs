@@ -2,6 +2,7 @@
  * Swap a cloned site's logo, portfolio images, and contact details
  * for one of the bundled brands.
  */
+import { currentLogoBox } from './logo-creator.mjs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -157,7 +158,9 @@ function removeAttr(tag, name) {
 function swapImage(tag, fileRel, assetRel, state, mode) {
   const src = getAttr(tag, 'src');
   const shown = realSrc(tag);
-  const box = originalBox(state.siteDir, fileRel, shown && shown !== src ? setAttr(tag, 'src', shown) : tag, getAttr);
+  let box = originalBox(state.siteDir, fileRel, shown && shown !== src ? setAttr(tag, 'src', shown) : tag, getAttr);
+  // A 1x1 lazy-load placeholder is not the logo's size: use the site's real logo box.
+  if (state.logoBox && (!box || box.width <= 8 || box.height <= 8)) box = state.logoBox;
   let target = assetRel;
   if (box) {
     try { target = fittedImage(state.siteDir, assetRel, box, mode); } catch { /* fall back to the plain file */ }
@@ -182,9 +185,9 @@ const NOT_OUR_LOGO_SRC = /(?:^|[/_-])(?:brands?|partners?|clients?|sponsors?|pay
 
 /** The image actually shown: lazy-loaders keep it in data-src while src holds a placeholder. */
 function realSrc(tag) {
-  const lazy = getAttr(tag, 'data-src') || getAttr(tag, 'data-lazy-src') || getAttr(tag, 'data-original');
+  const lazy = getAttr(tag, 'data-src') || getAttr(tag, 'data-lazy-src') || getAttr(tag, 'data-original') || getAttr(tag, 'data-imgurl');
   const src = getAttr(tag, 'src');
-  return lazy && (!src || /^data:|placeholder|blank|lazy|loading|spacer/i.test(src)) ? lazy : (src || lazy);
+  return lazy && (!src || /^data:|placeholder|blank|lazy|loading|spacer|transparent/i.test(src)) ? lazy : (src || lazy);
 }
 
 function fileOf(src) {
@@ -637,7 +640,7 @@ function srcBase(src) {
   try { return decodeURIComponent(name).toLowerCase(); } catch { return name.toLowerCase(); }
 }
 
-function replaceLogoImages(html, fileRel, logoRel, oldBase, siteDir) {
+function replaceLogoImages(html, fileRel, logoRel, oldBase, siteDir, logoBox = null) {
   const tagRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)\b([^>]*?)\/?>/g;
   let logos = 0;
   let last = 0;
@@ -670,7 +673,7 @@ function replaceLogoImages(html, fileRel, logoRel, oldBase, siteDir) {
       const sameFile = Boolean(oldBase) && src && srcBase(src) === oldBase && !SKIP_SRC.test(src);
       if (src && !SKIP_SRC.test(src) && (ownLogo || ancestorLogo || sameFile)) {
         logos += 1;
-        out += swapImage(full, fileRel, logoRel, { siteDir }, 'contain');
+        out += swapImage(full, fileRel, logoRel, { siteDir, logoBox }, 'contain');
       } else {
         out += full;
       }
@@ -693,9 +696,11 @@ export function replaceProjectLogos(siteDir, logoRel, oldSrc = '') {
   const oldBase = srcBase(oldSrc);
   let logosReplaced = 0;
   let pagesUpdated = 0;
+  // Measured before any page changes, so every page gets the previous logo's size.
+  const logoBox = currentLogoBox(siteDir);
   for (const page of walkPages(siteDir)) {
     const original = fs.readFileSync(page.full, 'utf8');
-    const result = replaceLogoImages(original, page.rel, safeLogo, oldBase, siteDir);
+    const result = replaceLogoImages(original, page.rel, safeLogo, oldBase, siteDir, logoBox);
     if (result.html !== original) {
       fs.writeFileSync(page.full, result.html);
       pagesUpdated += 1;

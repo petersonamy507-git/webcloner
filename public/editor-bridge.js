@@ -841,6 +841,29 @@
     if (msg.styles) applyStyles(el, msg.styles);
   }
 
+  /**
+   * What the site's own HTML held for one slide. Some Slick setups wrap each item
+   * (.slick-slide > div > item, the item marked display:inline-block); others turn the
+   * item itself into the slide. Unwrapping the second kind deletes the card or image.
+   */
+  function slideContent(slide) {
+    const only = slide.children.length === 1 ? slide.firstElementChild : null;
+    const wrapped = only && only.tagName === 'DIV' && !only.className && only.children.length
+      && [...only.children].every((c) => c.style.display === 'inline-block');
+    const nodes = wrapped ? [...only.children] : [slide];
+    return nodes.map((node) => {
+      const copy = node.cloneNode(true);
+      [...copy.classList].filter((c) => c.startsWith('slick-')).forEach((c) => copy.classList.remove(c));
+      ['data-slick-index', 'aria-hidden', 'aria-describedby', 'tabindex'].forEach((a) => copy.removeAttribute(a));
+      if (/^slick-slide/.test(copy.id)) copy.removeAttribute('id');
+      if (copy.getAttribute('role') === 'tabpanel' || copy.getAttribute('role') === 'option') copy.removeAttribute('role');
+      ['width', 'height', 'display', 'position', 'left', 'top', 'opacity', 'z-index', 'transition'].forEach((prop) => copy.style.removeProperty(prop));
+      if (!copy.getAttribute('style')) copy.removeAttribute('style');
+      if (!copy.getAttribute('class')) copy.removeAttribute('class');
+      return copy;
+    });
+  }
+
   function stripSlickForSave(root) {
     root.querySelectorAll('.slick-initialized').forEach((el) => {
       if (el.closest('.slick-initialized') !== el) return;
@@ -849,12 +872,9 @@
       if (!track) return;
       const items = [];
       track.querySelectorAll(':scope > .slick-slide:not(.slick-cloned)').forEach((slide) => {
-        let node = slide.firstElementChild;
-        if (node?.children.length === 1 && /^(LI|DIV)$/i.test(node.firstElementChild?.tagName)) {
-          node = node.firstElementChild;
-        }
-        if (node) items.push(node.cloneNode(true));
+        items.push(...slideContent(slide));
       });
+      if (!items.length) return; // never empty a slider: keep it as it is
       el.replaceChildren(...items);
       el.className = el.className.split(/\s+/).filter((c) => c && !c.startsWith('slick-')).join(' ');
       el.removeAttribute('style');

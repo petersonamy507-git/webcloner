@@ -655,4 +655,6 @@ async def serve_cloned(folder_path: str, principal: Principal = Depends(current_
         return Response("File not found.", status_code=404)
     ext = file_path.suffix.lower()
     media_type = MIME_TYPES.get(ext, "application/octet-stream")
-    return FileResponse(file_path, media_type=media_type)
+    # Cloned files change while they are edited: the browser must check for a newer copy
+    # every time, or a new AI change to a stylesheet is hidden behind the cached one.
+    return FileResponse(file_path, media_type=media_type, headers={"Cache-Control": "no-cache"})

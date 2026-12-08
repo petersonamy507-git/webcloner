@@ -9,6 +9,7 @@ from app.auth import Principal, current_principal, log_activity, project_for, re
 from app.db import get_db
 from app.routes_versions import safe_record_version
 from app.services.asset_repair import missing_report, repair_site
+from app.services.node_worker import run_node_worker
 from app.services.site_service import site_dir
 
 router = APIRouter()
@@ -42,6 +43,27 @@ def missing_assets(folder: str = Query(...), principal: Principal = Depends(curr
     if not site_dir(project.folder).is_dir():
         raise HTTPException(404, "Clone not found.")
     return {"success": True, **missing_report(project.folder)}
+
+
+@router.post("/api/fill-missing-images")
+async def fill_missing_images(body: RepairRequest, request: Request,
+                              principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Put a related AI image wherever the original image could not be downloaded."""
+    project = project_for(db, principal, body.folder)
+    require_editable(db, principal, project)
+    if not site_dir(project.folder).is_dir():
+        raise HTTPException(404, "Clone not found.")
+    try:
+        filled = await run_node_worker("fill-missing-images", folder=project.folder)
+    except RuntimeError as e:
+        raise HTTPException(422, str(e))
+    log_activity(db, principal, "site.assets.ai_fill", project.folder, {"filled": filled.get("filled")},
+                 request, entity_id=project.entity_id)
+    db.commit()
+    if filled.get("filled"):
+        safe_record_version(db, principal, project, "site.assets.ai_fill", "AI images for the missing ones")
+    return {**missing_report(project.folder), "success": True, "filled": filled.get("filled", 0),
+            "failed": filled.get("failed", 0)}
 
 
 @router.post("/api/repair-assets")

@@ -97,14 +97,25 @@ export function stripSlickRuntime(html) {
   if (!/slick-(?:initialized|track|list|slide)/i.test(html)) return html;
   const $ = cheerio.load(html, { decodeEntities: false });
 
-  const unwrapSlideContent = ($slide) => {
-    let $node = $slide.children().first();
-    if (!$node.length) return null;
-    if ($node.children().length === 1) {
-      const $child = $node.children().first();
-      if ($child.is('li, div, article, section')) $node = $child;
-    }
-    return $node.clone();
+  // Some Slick setups wrap each item (.slick-slide > div > item, marked inline-block);
+  // others turn the item itself into the slide, which must be kept whole.
+  const slideContent = ($slide) => {
+    const $only = $slide.children().length === 1 ? $slide.children().first() : null;
+    const wrapped = $only && $only.is('div') && !$only.attr('class') && $only.children().length
+      && $only.children().toArray().every((c) => /display:\s*inline-block/i.test($(c).attr('style') || ''));
+    const nodes = wrapped ? $only.children().toArray() : [$slide[0]];
+    return nodes.map((node) => {
+      const $copy = $(node).clone();
+      const classes = ($copy.attr('class') || '').split(/\s+/).filter((c) => c && !c.startsWith('slick-'));
+      if (classes.length) $copy.attr('class', classes.join(' ')); else $copy.removeAttr('class');
+      $copy.removeAttr('data-slick-index aria-hidden aria-describedby tabindex role');
+      if (/^slick-slide/.test($copy.attr('id') || '')) $copy.removeAttr('id');
+      const style = ($copy.attr('style') || '').split(';')
+        .filter((d) => d.trim() && !/^\s*(width|height|display|position|left|top|opacity|z-index|transition)\s*:/i.test(d))
+        .join(';').trim();
+      if (style) $copy.attr('style', style); else $copy.removeAttr('style');
+      return $copy;
+    });
   };
 
   $('.slick-initialized').each((_, root) => {
@@ -121,13 +132,12 @@ export function stripSlickRuntime(html) {
     if ($track.length) {
       const items = [];
       $track.children('.slick-slide:not(.slick-cloned)').each((_, slide) => {
-        const item = unwrapSlideContent($(slide));
-        if (item) items.push(item);
+        items.push(...slideContent($(slide)));
       });
+      if (!items.length) return; // never empty a slider
       $root.empty();
       const isListRoot = $root.is('ul, ol');
       for (const item of items) {
-        item.removeAttr('style tabindex aria-hidden id aria-describedby role');
         item.find('[style]').each((__, el) => {
           const style = $(el).attr('style') || '';
           if (/width:\s*100%|display:\s*inline-block/i.test(style)) $(el).removeAttr('style');

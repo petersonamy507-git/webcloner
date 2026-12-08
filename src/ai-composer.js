@@ -407,6 +407,17 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
     }
   }
 
+  /** The reload lands at the top of the page: go back to what was edited, so the change is visible. */
+  function showAfterReload(selector) {
+    previewFrame.addEventListener('load', () => {
+      setTimeout(() => {
+        try {
+          previewFrame.contentDocument?.querySelector(selector)?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        } catch { /* selector no longer matches */ }
+      }, 400);
+    }, { once: true });
+  }
+
   async function send() {
     const prompt = promptEl.value.trim();
     if (busy) return;
@@ -461,6 +472,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
         fitPrompt();
         attachments = [];
         renderAttachments();
+        if (selectorPath) showAfterReload(selectorPath);
         reloadPreview();
         showSaveToast('AI edit saved.');
       }

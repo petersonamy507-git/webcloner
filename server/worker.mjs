@@ -29,6 +29,8 @@ import { restoreSnapshot, snapshotSite } from './history.mjs';
 import { deleteClone, listClones, restoreClone } from './clone-library.mjs';
 import { recrawlCompareSite } from './recrawl-compare.mjs';
 import { generateLogos } from './logo-creator.mjs';
+import { trimLogos } from './logo-trim.mjs';
+import { fillMissingImages } from './fill-missing-images.mjs';
 import { generateInvoiceBands } from './invoice-brand.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -216,10 +218,13 @@ async function handleApplyBrand(input) {
   return applyBrand(dir, input.brand, input.brandDir || '');
 }
 
-function handleReplaceLogos(input) {
+async function handleReplaceLogos(input) {
   const dir = siteDir(input.folder);
   if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
-  return replaceProjectLogos(dir, input.logoPath, input.oldSrc || '');
+  let logoPath = input.logoPath;
+  // AI logos made before trimming existed still carry their white margins.
+  if (/^images\/logo-ai-[\w-]+\.(png|jpe?g|webp)$/i.test(logoPath || '')) [logoPath] = await trimLogos(dir, [logoPath]);
+  return replaceProjectLogos(dir, logoPath, input.oldSrc || '');
 }
 
 async function handlePhpRestructure(input) {
@@ -277,6 +282,12 @@ async function handleGenerateLogos(input) {
   const dir = siteDir(input.folder);
   if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
   return generateLogos(dir, input);
+}
+
+async function handleFillMissingImages(input) {
+  const dir = siteDir(input.folder);
+  if (!fs.existsSync(dir)) throw new Error('Clone folder not found.');
+  return fillMissingImages(dir);
 }
 
 async function handleHeadSnippets(input) {
@@ -369,6 +380,7 @@ const handlers = {
   'apply-brand': handleApplyBrand,
   'replace-logos': handleReplaceLogos,
   'generate-logos': handleGenerateLogos,
+  'fill-missing-images': handleFillMissingImages,
 };
 
 try {

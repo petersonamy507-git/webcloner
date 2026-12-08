@@ -49,6 +49,7 @@ export function initMissingAssets({ folder, previewFrame, getPage, goToPage, rel
     bar.innerHTML = `
       <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
       <span class="missing-text"><strong>Some images are missing:</strong> ${plural(total, 'image')} must be replaced before this site can go to GitHub${here ? ` (${here} on this page)` : ''}. Click a red box, then replace it with a brand asset or an upload.</span>
+      <button type="button" class="btn btn-sm btn-warning" data-act="fill" title="Create a related image for each missing one"><i class="bi bi-stars me-1"></i>Fill with AI images</button>
       <button type="button" class="btn btn-sm btn-light" data-act="next"><i class="bi bi-crosshair me-1"></i>Show next</button>
       <button type="button" class="btn btn-sm btn-outline-light" data-act="recheck" title="Try downloading the missing images again"><i class="bi bi-arrow-repeat me-1"></i>Re-check</button>`;
   }
@@ -87,6 +88,30 @@ export function initMissingAssets({ folder, previewFrame, getPage, goToPage, rel
     render();
   }
 
+  async function fillWithAi() {
+    if (busy) return;
+    busy = true;
+    render('Creating related images with AI… this can take a minute or two.');
+    let error = '';
+    try {
+      await flush?.();
+      const res = await fetch('/api/fill-missing-images', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || data.detail || 'Could not create the images.');
+      report = data;
+      reloadPreview();
+    } catch (err) {
+      error = err.message;
+    }
+    busy = false;
+    render();
+    if (error) alert(error);
+  }
+
   function showNext() {
     const items = onPage();
     if (!items.length) {
@@ -104,6 +129,7 @@ export function initMissingAssets({ folder, previewFrame, getPage, goToPage, rel
 
   bar.addEventListener('click', (event) => {
     const act = event.target.closest('[data-act]')?.dataset.act;
+    if (act === 'fill') fillWithAi();
     if (act === 'next') showNext();
     if (act === 'recheck') repair();
   });

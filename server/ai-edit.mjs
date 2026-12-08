@@ -5,6 +5,7 @@
  * new CSS. Every edit is validated against the actual files before anything is
  * written, so a request either lands completely or not at all.
  */
+import { linkAnimationReplay } from './animation-replay.mjs';
 import fs from 'fs';
 import path from 'path';
 import * as cheerio from 'cheerio';
@@ -144,6 +145,8 @@ Rules:
 - Only edit the files shown in SOURCE blocks. Only .html, .css and .php files.
 - Change only what the request is about. Keep every other element, class, attribute, link, animation and script as it is.
 - Put visual changes (colors, spacing, fonts, sizes, animations, dark designs) in "css" as new rules. When a unique selector is given, scope every rule to it; never style bare shared classes like .row, .container or .btn on their own, or the change would spread across the site. Use @keyframes in "css" for animations. Use !important only when needed to win over existing rules.
+- Animations must be clearly visible to a person, not subtle tints. For hover effects, first read the existing :hover rules in the CSS reference: if the site already changes the background or colour instantly on hover, that hides your effect, so override it on :hover (with !important) back to the resting value and let your animation carry the hover colour. For a sliding fill, use a ::before/::after layer in the full, solid hover colour (never a faint rgba overlay) with position:absolute, z-index:-1, inside an element with position:relative, overflow:hidden and isolation:isolate, and move it with "transition: transform" so it also slides back out.
+- When a new animation replaces an earlier one on the same element, override the earlier properties explicitly.
 - Use "edits" for text, structure, images and attributes.
 - Never add <script>, inline event handlers (onclick=...), javascript: links, iframes, objects or embeds.
 - To use one of the workspace assets, write {{asset:ID}} where its URL goes (in HTML src/href or CSS url()). The server turns it into the right path.
@@ -275,13 +278,22 @@ export function planChanges(siteDir, plan, assetsById, extra = {}) {
   return { errors, files, css, used };
 }
 
-function linkEditCss(siteDir) {
+export function linkEditCss(siteDir) {
+  const cssPath = path.join(siteDir, EDIT_CSS);
+  const animated = fs.existsSync(cssPath) && /\banimation(-name)?\s*:/i.test(fs.readFileSync(cssPath, 'utf8'));
   for (const { file } of listPages(siteDir)) {
     const full = path.join(siteDir, file);
     const html = fs.readFileSync(full, 'utf8');
-    if (html.includes('cloner-ai-edits.css') || !html.includes('</head>')) continue;
-    const href = path.posix.relative(path.posix.dirname(file), EDIT_CSS);
-    fs.writeFileSync(full, html.replace('</head>', `  <link rel="stylesheet" href="${href}">\n</head>`));
+    if (!html.includes('</head>')) continue;
+    let next = html;
+    // A new ?v= on every edit, so a cached copy of the stylesheet is never reused.
+    next = next.replace(/(cloner-ai-edits\.css)(\?v=\d+)?(?=["'])/g, `$1?v=${Date.now()}`);
+    if (!next.includes('cloner-ai-edits.css')) {
+      const href = path.posix.relative(path.posix.dirname(file), EDIT_CSS);
+      next = next.replace('</head>', `  <link rel="stylesheet" href="${href}?v=${Date.now()}">\n</head>`);
+    }
+    if (animated) next = linkAnimationReplay(siteDir, file, next);
+    if (next !== html) fs.writeFileSync(full, next);
   }
 }
 

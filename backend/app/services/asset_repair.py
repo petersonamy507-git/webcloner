@@ -619,7 +619,8 @@ def missing_report(folder: str) -> dict:
         return {"missing": 0, "items": [], "stylesheetMissing": 0, "checkedAt": None}
     for page in site_pages(root):
         page_rel = page.relative_to(root).as_posix()
-        text = page.read_text("utf-8", errors="replace")
+        # Commented-out markup is never shown, so it needs no replacement.
+        text = re.sub(r"<!--.*?-->", "", page.read_text("utf-8", errors="replace"), flags=re.S)
         for tag in ANY_TAG.finditer(text):
             t = tag.group(0)
             if PLACEHOLDER_MARK not in t:

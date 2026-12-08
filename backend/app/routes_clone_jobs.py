@@ -195,6 +195,14 @@ async def run_job(job_id: int) -> None:
         try:
             from app.routes_asset_check import repair_folder
             repaired = await repair_folder(final_folder, url)
+            if repaired.get("missing"):
+                # Broken on the original too: put a related AI image in each empty slot.
+                _update(job_id, progress=97, stage="Creating images for the missing ones")
+                try:
+                    await run_node_worker("fill-missing-images", folder=final_folder)
+                    repaired = await repair_folder(final_folder, url)  # recount what is still empty
+                except RuntimeError as e:
+                    print(f"AI image fill skipped for {final_folder}: {e}")
             assets = {k: repaired.get(k) for k in ("recovered", "missing", "stylesheetMissing", "pages")}
         except Exception as e:  # noqa: BLE001 — a failed check must not fail the clone
             assets = {"error": str(e)[:300]}
