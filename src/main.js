@@ -202,14 +202,17 @@ function renderMissing(assets) {
   if (!box) return;
   const missing = assets?.missing || 0;
   const recovered = assets?.recovered || 0;
-  if (!missing && !recovered) {
+  const aiFilled = assets?.aiFilled || 0;
+  const aiNote = aiFilled ? ` ${aiFilled} missing image${aiFilled === 1 ? ' was' : 's were'} replaced with related AI images; check them in the editor.` : '';
+  if (!missing && !recovered && !aiFilled) {
     box.className = 'd-none';
     return;
   }
   box.className = `clone-checks ${missing ? 'warn' : 'ok'}`;
+  const why = assets?.aiError ? ` AI images could not be created: ${String(assets.aiError).replace(/[<>&]/g, '')}` : '';
   box.innerHTML = missing
-    ? `<i class="bi bi-image me-1"></i><strong>Some images are missing:</strong> ${missing} image${missing === 1 ? '' : 's'} couldn't be downloaded${recovered ? ` (${recovered} other broken file${recovered === 1 ? ' was' : 's were'} fixed)` : ''}. They show as red “Image missing” boxes. Replace them in the editor before pushing to GitHub.`
-    : `<i class="bi bi-check2-circle me-1"></i>Fixed ${recovered} broken image${recovered === 1 ? '' : 's'} or file${recovered === 1 ? '' : 's'} by downloading them again.`;
+    ? `<i class="bi bi-image me-1"></i><strong>Some images are missing:</strong> ${missing} image${missing === 1 ? '' : 's'} couldn't be downloaded${recovered ? ` (${recovered} other broken file${recovered === 1 ? ' was' : 's were'} fixed)` : ''}. Replace them in the editor before pushing to GitHub.${aiNote}${why}`
+    : `<i class="bi bi-check2-circle me-1"></i>${recovered ? `Fixed ${recovered} broken image${recovered === 1 ? '' : 's'} or file${recovered === 1 ? '' : 's'} by downloading them again.` : ''}${aiNote}`;
 }
 
 const RESTRICTED_LABELS = {

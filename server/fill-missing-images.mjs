@@ -132,5 +132,5 @@ export async function fillMissingImages(siteDir, { limit = LIMIT } = {}) {
   linkFilledImages(siteDir, files, made, new Set(todo.filter(([, job]) => job.textHeavy).map(([original]) => original)));
 
   if (!made.size && failed) throw new Error(`Could not create related images: ${firstError}`);
-  return { success: true, filled: made.size, failed, skipped: found.size - todo.length };
+  return { success: true, filled: made.size, failed, skipped: found.size - todo.length, error: firstError };
 }
