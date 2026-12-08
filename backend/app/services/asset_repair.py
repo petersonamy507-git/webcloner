@@ -36,6 +36,10 @@ from app.services.site_service import site_dir  # noqa: E402
 PLACEHOLDER_DIR = "assets/cloner"
 PLACEHOLDER_IMAGE = f"{PLACEHOLDER_DIR}/missing-image.svg"
 PLACEHOLDER_VIDEO = f"{PLACEHOLDER_DIR}/missing-video.svg"
+# A background sits behind text, so its placeholder is plain: a labelled box would cover the content.
+PLACEHOLDER_BACKGROUND = f"{PLACEHOLDER_DIR}/missing-background.svg"
+BACKGROUND_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9" viewBox="0 0 16 9">'
+                  '<rect width="16" height="9" fill="#eef1f6"/></svg>')
 PLACEHOLDER_MARK = "cloner/missing-"  # any reference containing this is an unfilled placeholder
 MISSING_ATTR = "data-missing-asset"
 
@@ -411,6 +415,10 @@ class Repairer:
             if not file.is_file():
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(_placeholder_svg(title, note, icon), "utf-8")
+        background = self.root / PLACEHOLDER_BACKGROUND
+        if not background.is_file():
+            background.parent.mkdir(parents=True, exist_ok=True)
+            background.write_text(BACKGROUND_SVG, "utf-8")
 
     def _status_of(self, ref: str, base_dir: str) -> tuple[str, str | None]:
         """('ok'|'broken'|'skip', replacement) for one reference in a page or stylesheet."""
@@ -444,7 +452,7 @@ class Repairer:
 
     def _fix_tag(self, tag: str, base_dir: str, page_rel: str) -> str:
         name = tag[1:].split(None, 1)[0].rstrip(">/").lower()
-        placeholder_img = self._rel_from(base_dir, PLACEHOLDER_IMAGE)
+        placeholder_bg = self._rel_from(base_dir, PLACEHOLDER_BACKGROUND)
         broken_main: list[str] = []
         changed = tag
         for attr, value, is_srcset, is_style in list(self._refs_in_tag(tag)):
@@ -468,7 +476,7 @@ class Repairer:
                     state, repl = self._status_of(m.group(2), base_dir)
                     if state == "broken":
                         broken_here.append(m.group(2))
-                        return f"url({placeholder_img})"
+                        return f"url({placeholder_bg})"
                     return f"url({repl})" if repl else m.group(0)
                 new_style = CSS_URL.sub(swap, htmlmod.unescape(value))
                 if new_style != htmlmod.unescape(value):
@@ -538,7 +546,7 @@ class Repairer:
             state, repl = self._status_of(m.group(2), base_dir)
             if state == "broken" and _kind(m.group(2)) == "image" and self.placeholders:
                 self.missing.append({"page": where, "kind": "stylesheet", "ref": m.group(2)})
-                return f"url('{self._rel_from(base_dir, PLACEHOLDER_IMAGE)}')"
+                return f"url('{self._rel_from(base_dir, PLACEHOLDER_BACKGROUND)}')"
             return f"url('{repl}')" if repl else m.group(0)
         return CSS_URL.sub(swap, text)
 
@@ -608,6 +616,27 @@ class Repairer:
 def repair_site(folder: str, source_url: str = "", fetch: bool = True) -> dict:
     """Re-download what can be re-downloaded; put placeholders where it can't."""
     return Repairer(folder, source_url, fetch=fetch).run()
+
+
+OLD_BACKGROUND = re.compile(r"""(url\(\s*(?:&quot;|["'])?[^)"'&]*cloner/)missing-image\.svg""")
+
+
+def soften_old_backgrounds(cloned_dir: Path) -> int:
+    """Sites cloned earlier used the red "Image missing" box as a background; make those plain."""
+    changed = 0
+    for placeholder in cloned_dir.glob(f"*/{PLACEHOLDER_IMAGE}"):
+        root = placeholder.parent.parent.parent
+        for file in [f for ext in ("html", "htm", "php", "css") for f in root.rglob(f"*.{ext}")]:
+            try:
+                text = file.read_bytes().decode("utf-8")
+                new, count = OLD_BACKGROUND.subn(r"\1missing-background.svg", text)
+                if count:
+                    (root / PLACEHOLDER_BACKGROUND).write_text(BACKGROUND_SVG, "utf-8")
+                    file.write_bytes(new.encode("utf-8"))
+                    changed += 1
+            except (OSError, UnicodeDecodeError):
+                continue
+    return changed
 
 
 def missing_report(folder: str) -> dict:

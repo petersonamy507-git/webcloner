@@ -11,6 +11,7 @@ from app.bootstrap import bootstrap
 from app.config import CLONED_DIR, CORS_ORIGINS, MIME_TYPES, ROOT, WORKSPACE_DIR
 from app.db import CloneJob, Entity, Project, SiteSettings, User, get_db, utcnow
 from app.services import brand_registry, github_push
+from app.services.asset_repair import soften_old_backgrounds
 from app.services.brand_text import rebrand_profile_text
 from app.models import (
     AiAuditRequest,
@@ -74,6 +75,7 @@ app.include_router(clone_jobs_router)
 @app.on_event("startup")
 def on_startup():
     bootstrap()
+    soften_old_backgrounds(CLONED_DIR)
 
 
 def fail(error: str, status: int = 422) -> JSONResponse:

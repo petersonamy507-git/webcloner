@@ -9,7 +9,7 @@ import path from 'path';
 import * as cheerio from 'cheerio';
 import { generateImage, loadGeminiKey } from './gemini-image.mjs';
 
-const MARK = 'cloner/missing-image';
+const MARK = 'cloner/missing-(?:image|background)';
 const SKIP_DIRS = new Set(['node_modules', 'vendor', 'laravel', 'php', 'external', 'assets', 'images']);
 const LIMIT = Number(process.env.CLONER_AI_IMAGE_LIMIT ?? 20);
 // One whole tag: quoted attribute values are consumed whole, so a ">" inside them is safe.
@@ -74,7 +74,7 @@ export function linkFilledImages(siteDir, files, made, washed = new Set()) {
       const wash = marker.startsWith('background:') && washed.has(original)
         ? 'linear-gradient(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.88)), ' : '';
       return tag
-        .replace(/(background(?:-image)?\s*:\s*)(?=url\([^)]*cloner\/missing-image)/i, `$1${wash}`)
+        .replace(/(background(?:-image)?\s*:\s*)(?=url\([^)]*cloner\/missing-(?:image|background))/i, `$1${wash}`)
         .replace(new RegExp(`(?:\\.{1,2}/|/)*assets/${MARK}\\.svg|(?:\\.{1,2}/)*${MARK}\\.svg`, 'g'), ref)
         .replace(/\sdata-missing-asset=/i, ' data-ai-filled=');
     });
