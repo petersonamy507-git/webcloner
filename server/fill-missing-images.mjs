@@ -48,7 +48,9 @@ function describe($, el, original) {
 function promptFor(info, siteTitle, background) {
   const subject = info.own || info.heading || info.fileWords || siteTitle;
   return [
-    `A realistic, professional ${background ? 'wide, soft, uncluttered background' : ''} image for a business website.`,
+    background
+      ? 'A very pale, faded, low-contrast, almost white wide background image for a business website, with large empty areas and no people in the foreground, so dark text placed on it is easy to read.'
+      : 'A realistic, professional image for a business website.',
     siteTitle ? `The website: ${siteTitle}.` : '',
     `The image illustrates: ${subject}.`,
     info.heading && info.heading !== subject ? `Section heading: ${info.heading}.` : '',
@@ -58,7 +60,7 @@ function promptFor(info, siteTitle, background) {
 }
 
 /** Point every tag that was missing `original` at its new image. */
-export function linkFilledImages(siteDir, files, made) {
+export function linkFilledImages(siteDir, files, made, washed = new Set()) {
   for (const page of files) {
     const full = path.join(siteDir, page);
     const html = fs.readFileSync(full, 'utf8');
@@ -69,7 +71,10 @@ export function linkFilledImages(siteDir, files, made) {
       const rel = made.get(original);
       if (!rel) return tag;
       const ref = path.posix.relative(path.posix.dirname(page), rel);
+      const wash = marker.startsWith('background:') && washed.has(original)
+        ? 'linear-gradient(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.88)), ' : '';
       return tag
+        .replace(/(background(?:-image)?\s*:\s*)(?=url\([^)]*cloner\/missing-image)/i, `$1${wash}`)
         .replace(new RegExp(`(?:\\.{1,2}/|/)*assets/${MARK}\\.svg|(?:\\.{1,2}/)*${MARK}\\.svg`, 'g'), ref)
         .replace(/\sdata-missing-asset=/i, ' data-ai-filled=');
     });
@@ -92,6 +97,7 @@ export async function fillMissingImages(siteDir, { limit = LIMIT } = {}) {
       const width = parseInt($(el).attr('width'), 10);
       const height = parseInt($(el).attr('height'), 10);
       found.set(original, {
+        textHeavy: kind === 'background' && clean($(el).text()).length > 200,
         prompt: promptFor(describe($, el, original), siteTitle, kind === 'background'),
         size: width > 8 && height > 8 ? { width, height } : (kind === 'background' ? { width: 16, height: 9 } : { width: 4, height: 3 }),
       });
@@ -123,7 +129,7 @@ export async function fillMissingImages(siteDir, { limit = LIMIT } = {}) {
     }
   }));
 
-  linkFilledImages(siteDir, files, made);
+  linkFilledImages(siteDir, files, made, new Set(todo.filter(([, job]) => job.textHeavy).map(([original]) => original)));
 
   if (!made.size && failed) throw new Error(`Could not create related images: ${firstError}`);
   return { success: true, filled: made.size, failed, skipped: found.size - todo.length };
