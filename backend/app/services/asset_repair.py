@@ -205,6 +205,18 @@ def _local_for_remote(url: str) -> str | None:
 ATTR_SRC = ("src", "data-src", "data-lazy-src", "data-original", "data-lazy", "data-bg", "data-background",
             "poster", "data-poster")
 SRCSET_ATTRS = ("srcset", "data-srcset")
+SCRIPT_BLOCK = re.compile(r"(<script\b[^>]*>.*?</script>)", re.I | re.S)
+
+
+def _outside_scripts(text: str, fn) -> str:
+    """Apply fn to page markup only; JavaScript inside <script> is never HTML."""
+    return "".join(part if i % 2 else fn(part) for i, part in enumerate(SCRIPT_BLOCK.split(text)))
+
+
+def _without_scripts(text: str) -> str:
+    return SCRIPT_BLOCK.sub("", text)
+
+
 ANY_TAG = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 ATTR = re.compile(r"""(\s)([a-zA-Z_:][-a-zA-Z0-9_:.]*)(\s*=\s*)("([^"]*)"|'([^']*)')""")
 CSS_URL = re.compile(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""", re.I)
@@ -321,7 +333,7 @@ class Repairer:
             base = os.path.relpath(page.parent, self.root).replace("\\", "/")
             base = "" if base == "." else base
             text = page.read_text("utf-8", errors="replace")
-            for tag in ANY_TAG.finditer(text):
+            for tag in ANY_TAG.finditer(_without_scripts(text)):
                 for attr, value, is_srcset, is_style in self._refs_in_tag(tag.group(0)):
                     if is_srcset:
                         for url in self._srcset_urls(value):
@@ -575,8 +587,8 @@ class Repairer:
             base = "" if base == "." else base
             page_rel = page.relative_to(self.root).as_posix()
             text = page.read_text("utf-8", errors="replace")
-            new = ANY_TAG.sub(lambda m: self._fix_tag(m.group(0), base, page_rel), text)
-            new = self._fix_videos(new, base, page_rel)
+            new = _outside_scripts(text, lambda part: ANY_TAG.sub(lambda m: self._fix_tag(m.group(0), base, page_rel), part))
+            new = _outside_scripts(new, lambda part: self._fix_videos(part, base, page_rel))
             new = re.sub(r"(<style\b[^>]*>)(.*?)(</style>)",
                          lambda m: m.group(1) + self._fix_css(m.group(2), base, page_rel) + m.group(3),
                          new, flags=re.I | re.S)
@@ -649,7 +661,7 @@ def missing_report(folder: str) -> dict:
     for page in site_pages(root):
         page_rel = page.relative_to(root).as_posix()
         # Commented-out markup is never shown, so it needs no replacement.
-        text = re.sub(r"<!--.*?-->", "", page.read_text("utf-8", errors="replace"), flags=re.S)
+        text = _without_scripts(re.sub(r"<!--.*?-->", "", page.read_text("utf-8", errors="replace"), flags=re.S))
         for tag in ANY_TAG.finditer(text):
             t = tag.group(0)
             if PLACEHOLDER_MARK not in t:

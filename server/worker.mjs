@@ -21,6 +21,7 @@ import { restructureToLaravelStack } from './laravel-restructure.mjs';
 import { buildPhpExport } from './php-export.mjs';
 import { aiEditSite, aiInsertSection } from './ai-edit.mjs';
 import { reportProgress } from './progress.mjs';
+import { FAILURE_CODES, hasControl, setControlDir } from './human-check.mjs';
 import { applyHeadSnippets, readHeadSnippets } from './head-snippets.mjs';
 import { saveCloneMeta } from './site-origin.mjs';
 import { editSelectionWithAI, fixSelectionFromOriginal } from './ai-fix-selection.mjs';
@@ -86,11 +87,12 @@ async function handleClone(input) {
         } catch (err) {
           // Open a visible window for the user to complete the check, where there is a screen.
           const hasScreen = process.platform !== 'linux' || Boolean(process.env.DISPLAY);
-          if (!err.botCheck || !hasScreen || process.env.CLONER_MANUAL_CHECK === '0') throw err;
+          // Without a screen a person uses the live view in the app (needs the job's control folder).
+          if (!err.botCheck || !(hasScreen || hasControl()) || process.env.CLONER_MANUAL_CHECK === '0') throw err;
           result = await puppeteerClone(url, folderName, { ...options, manualCheck: true });
         }
       } catch (err) {
-        if (err.code === 'HUMAN_VERIFICATION_REQUIRED') throw err; // a plain download would only save the block page
+        if (FAILURE_CODES.has(err.code)) throw err; // a plain download would only save the block page
         console.warn('Puppeteer failed, falling back to static:', err.message);
         const cloner = new WebsiteCloner(url, folderName);
         result = await cloner.clone({ maxPages });
@@ -396,11 +398,12 @@ const handlers = {
 
 try {
   const input = await readInput();
+  setControlDir(input.controlDir);
   const handler = handlers[input.action];
   if (!handler) throw new Error(`Unknown action: ${input.action}`);
   const result = await handler(input);
   process.stdout.write(JSON.stringify(result));
 } catch (err) {
-  process.stdout.write(JSON.stringify({ success: false, error: err.message, ...(err.code === 'HUMAN_VERIFICATION_REQUIRED' ? { code: err.code } : {}) }));
+  process.stdout.write(JSON.stringify({ success: false, error: err.message, ...(FAILURE_CODES.has(err.code) ? { code: err.code } : {}) }));
   process.exit(1);
 }

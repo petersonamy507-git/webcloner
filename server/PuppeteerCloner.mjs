@@ -1,3 +1,4 @@
+import { CODES, hasControl, waitForHuman } from './human-check.mjs';
 import fs from 'fs';
 import { rangeProgress, reportProgress } from './progress.mjs';
 import path from 'path';
@@ -299,7 +300,7 @@ async function captureHomepage(page, url, { report, screenshotDir, manualCheck =
       await new Promise((resolve) => setTimeout(resolve, 8000));
       if (await isBotCheckPage(page)) {
         if (!manualCheck) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true, code: BLOCKED_CODE });
-        await waitForPerson(page);
+        await waitForPerson(page, url);
         // Load the real page again, so the saved HTML is the website and not the check.
         rawHtml = '';
         await page.goto(url, { waitUntil: 'load', timeout: 45000 }).catch(() => {});
@@ -328,24 +329,17 @@ export async function isBotCheckPage(page) {
   return Boolean(seen) && seen.text.length < 700 && BOT_CHECK.test(`${seen.title}\n${seen.text}`);
 }
 
-export const BLOCKED_CODE = 'HUMAN_VERIFICATION_REQUIRED';
+export const BLOCKED_CODE = CODES.blocked;
 export const BOT_CHECK_MESSAGE = 'Authorized access required. Allowlist the cloning server IP. '
   + 'This website blocks automated tools with an "are you human?" check, so it was not cloned. '
   + 'If it is your site or you have the owner\'s permission, ask for this server\'s IP address to be allowed (or the check paused) and clone again.';
 
-/** The user completes the check themselves in the open window. Nothing here touches it. */
-async function waitForPerson(page, timeoutMs = 300000) {
-  reportProgress(12, 'Complete the "are you human?" check in the browser window that just opened');
-  await page.bringToFront().catch(() => {});
-  let clear = 0;
-  for (const end = Date.now() + timeoutMs; Date.now() < end;) {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    // Count only successful reads: the page can't be read while it is navigating.
-    const text = await page.evaluate(() => `${document.title}\n${(document.body?.innerText || '').trim()}`).catch(() => null);
-    clear = text && !(text.length < 700 && BOT_CHECK.test(text)) ? clear + 1 : 0;
-    if (clear >= 2) return;
+/** A person completes the check, in the open window or in the live view. Nothing here touches it. */
+async function waitForPerson(page, url) {
+  if (!hasControl()) {
+    throw Object.assign(new Error(BOT_CHECK_MESSAGE), { code: BLOCKED_CODE });
   }
-  throw Object.assign(new Error('The "are you human?" check was not completed within 5 minutes, so the site was not cloned.'), { code: BLOCKED_CODE });
+  await waitForHuman(page, { url, stillBlocked: isBotCheckPage });
 }
 
 /** Load one sub-page in the browser and snapshot it like the home page. */
@@ -543,8 +537,11 @@ export async function puppeteerClone(url, folderName, options = {}) {
   const executablePath = resolveChromePath(puppeteer.default);
   if (!executablePath) throw new Error('Chrome not found. Install Google Chrome or run: npx puppeteer browsers install chrome');
 
+  // The app's live view is used whenever the job has one; otherwise a window opens where there is a screen.
+  const visibleWindow = Boolean(options.manualCheck && !hasControl() && (process.platform !== 'linux' || process.env.DISPLAY));
   let browser = await puppeteer.default.launch({
-    headless: !options.manualCheck, // a person has to see the window to complete a check
+    // With a screen a person can use the window; elsewhere they use the live view in the app.
+    headless: !visibleWindow,
     executablePath,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
@@ -558,7 +555,7 @@ export async function puppeteerClone(url, folderName, options = {}) {
     if (sessionCookies.length) await tab.setCookie(...sessionCookies);
     await tab.setViewport({ width: 1440, height: 900 });
     // In the window a person uses, the browser keeps its own identity.
-    if (!options.manualCheck) {
+    if (!visibleWindow) {
       await tab.setUserAgent(
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
       );

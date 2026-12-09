@@ -2,6 +2,7 @@ import { renderAccountMenu } from './auth.js';
 import { bindDownloadLinks } from './github-status.js';
 import { API } from './api.js';
 import { loadLibrary } from './clone-library.js';
+import { askNotificationPermission, bindPause, failureText, renderHuman, stopHuman, syncPauseButton } from './human-check.js';
 
 renderAccountMenu(document.querySelector('.app-nav-links'));
 
@@ -146,7 +147,10 @@ const jobList = document.getElementById('cloneJobList');
 let activeJobId = null;
 let jobsTimer = null;
 
-const STATUS_LABELS = { queued: 'Queued', running: 'Cloning', succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
+const STATUS_LABELS = { queued: 'Queued', running: 'Cloning', paused: 'Paused', needs_human: 'Needs you', succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
+const IN_PROGRESS = ['queued', 'running', 'paused', 'needs_human'];
+const pauseBtn = document.getElementById('pauseCloneBtn');
+bindPause(pauseBtn, () => activeJobId);
 
 function escapeHtml(text) {
   return String(text ?? '').replace(/[&<>"']/g, (c) => (
@@ -173,7 +177,11 @@ function showProgress(job) {
   try { host = job.url ? `${new URL(job.url).hostname}: ` : ''; } catch { /* keep blank */ }
   progressText.textContent = job.status === 'queued'
     ? `${host}Waiting for a free slot…`
+    : job.status === 'paused' ? `${host}Paused at ${job.progress}%`
+    : job.status === 'needs_human' ? `${host}Waiting for you to complete the check`
     : `${host}${job.stage}… ${job.progress}%`;
+  syncPauseButton(pauseBtn, job);
+  renderHuman(job, progressSection.querySelector('.progress'));
 }
 
 function renderChecks(validation) {
@@ -295,9 +303,9 @@ async function watchJob(id) {
       showError(err.message);
       break;
     }
-    if (job.status === 'succeeded') { showResult(job); break; }
-    if (job.status === 'failed') { showError(job.error || 'Clone failed. Please try again.'); break; }
-    if (job.status === 'cancelled') { showError('Clone cancelled.'); break; }
+    if (job.status === 'succeeded') { stopHuman(); showResult(job); break; }
+    if (job.status === 'failed') { stopHuman(); showError(failureText(job)); break; }
+    if (job.status === 'cancelled') { stopHuman(); showError('Clone cancelled.'); break; }
     showProgress(job);
     await new Promise((resolve) => setTimeout(resolve, 1200));
   }
@@ -320,7 +328,7 @@ cancelBtn?.addEventListener('click', async () => {
 
 function jobRow(job) {
   const when = new Date(job.createdAt).toLocaleString();
-  const running = job.status === 'queued' || job.status === 'running';
+  const running = IN_PROGRESS.includes(job.status);
   const thumbs = Object.entries(job.screenshots || {}).map(([d, url]) =>
     `<img src="${url}" alt="${d}" title="${d}" class="job-thumb job-thumb-${d}" loading="lazy" />`).join('');
   const open = job.status === 'succeeded'
@@ -333,7 +341,7 @@ function jobRow(job) {
           <span class="job-status job-${job.status}">${STATUS_LABELS[job.status] || job.status}</span>
           <span class="job-url" title="${escapeHtml(job.url)}">${escapeHtml(job.url)}</span>
         </div>
-        <div class="job-meta">${escapeHtml(job.folder)} · ${escapeHtml(job.userEmail || '')} · ${when}${job.result?.access?.restricted?.length ? ' · <span class="text-warning-emphasis">some content needs access</span>' : ''}${running ? ` · ${escapeHtml(job.stage)} ${job.progress}%` : ''}${job.status === 'failed' && job.error ? ` · ${escapeHtml(job.error)}` : ''}</div>
+        <div class="job-meta">${escapeHtml(job.folder)} · ${escapeHtml(job.userEmail || '')} · ${when}${job.result?.access?.restricted?.length ? ' · <span class="text-warning-emphasis">some content needs access</span>' : ''}${running ? ` · ${escapeHtml(job.stage)} ${job.progress}%` : ''}${job.status === 'failed' && job.error ? ` · ${escapeHtml(job.failure ? failureText(job) : job.error)}` : ''}</div>
         ${running ? `<div class="progress job-progress"><div class="progress-bar" style="width:${Math.max(3, job.progress)}%"></div></div>` : ''}
       </div>
       <div class="job-thumbs">${thumbs}</div>
@@ -348,7 +356,7 @@ async function loadJobs() {
   try {
     const { jobs } = await getJson(API.cloneJobs);
     // Only clones in progress are listed; finished sites appear under My Sites.
-    const running = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
+    const running = jobs.filter((j) => IN_PROGRESS.includes(j.status));
     jobsWrap.classList.toggle('d-none', !running.length);
     jobList.innerHTML = running.map(jobRow).join('');
     if (running.length < runningJobCount) loadLibrary();
@@ -420,6 +428,7 @@ form.addEventListener('submit', async (e) => {
     showError('Please enter a valid website URL.');
     return;
   }
+  askNotificationPermission();
   cloneBtn.disabled = true;
   cloneBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Starting...';
   showProgress({ status: 'queued', progress: 0, stage: 'Starting', url });
@@ -447,7 +456,7 @@ form.addEventListener('submit', async (e) => {
 
 // Pick up a clone that is still running from an earlier visit.
 loadJobs().then((jobs) => {
-  const running = jobs.find((j) => j.status === 'running' || j.status === 'queued');
+  const running = jobs.find((j) => IN_PROGRESS.includes(j.status));
   if (running && !activeJobId) watchJob(running.id);
 });
 

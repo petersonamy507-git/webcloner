@@ -4,13 +4,18 @@ progress read from the Node cloner, desktop/tablet/mobile screenshots of the
 original site, and a validation scan of the result.
 """
 import asyncio
+import json
 import os
+import urllib.request
 import shutil
 import time
 from types import SimpleNamespace
 
+from typing import Literal, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -28,7 +33,20 @@ router = APIRouter()
 # more wait in the queue. Per workspace, up to MAX_ACTIVE can be queued or running.
 CLONE_CONCURRENCY = max(1, int(os.environ.get("CLONE_CONCURRENCY", "4")))
 CLONE_SLOTS = asyncio.Semaphore(CLONE_CONCURRENCY)
-ACTIVE = ("queued", "running")
+# needs_human: a site showed an "are you human?" check and a person has to complete it.
+# paused: held by the user. Both still occupy a clone slot and count as active.
+ACTIVE = ("queued", "running", "paused", "needs_human")
+CLONE_TIMEOUT_SECONDS = 7200
+CHALLENGE_WEBHOOK_URL = os.environ.get("CHALLENGE_WEBHOOK_URL", "").strip()
+
+# What each failure means for the person reading it.
+FAILURES = {
+    "HUMAN_VERIFICATION_REQUIRED": "The site blocks automated tools with an \"are you human?\" check. Authorized access is required: ask the site owner to allowlist this server's IP address, or clone again and complete the check in the live view.",
+    "VERIFICATION_TIMEOUT": "The check was not completed in time. Clone again and complete it within the time shown, or use \"Add 5 minutes\".",
+    "AUTHORIZATION_REQUIRED": "Permission to clone this site was not confirmed, so the check was not shown. Clone again and confirm you own the site or have the owner's permission.",
+    "VERIFICATION_CANCELLED": "The check was cancelled, so nothing was cloned.",
+    "PAUSE_TIMEOUT": "The clone was paused for too long and was stopped. Start it again.",
+}
 MAX_ACTIVE_PER_WORKSPACE = max(1, int(os.environ.get("CLONE_MAX_ACTIVE_PER_WORKSPACE", "8")))
 DEVICES = ("desktop", "tablet", "mobile")
 SHOTS = DEVICES + ("desktop-popup",)  # desktop-popup: the page as it opened, popup still showing
@@ -57,6 +75,35 @@ def put_back_previous(folder: str) -> bool:
     shutil.rmtree(CLONED_DIR / folder, ignore_errors=True)
     backup.rename(CLONED_DIR / folder)
     return True
+
+
+def control_dir(job: CloneJob):
+    """The job's folder for talking to its worker (pause flag, live view, human input)."""
+    return job_dir(job.entity_id, job.id) / "control"
+
+
+def read_state(job: CloneJob) -> dict:
+    try:
+        return json.loads((control_dir(job) / "state.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def notify_human_needed(job_id: int, url: str, reason: str) -> None:
+    """Optional chat webhook (Slack-style). Best effort; the in-app alert always shows."""
+    if not CHALLENGE_WEBHOOK_URL:
+        return
+    body = json.dumps({"text": f"Clone job #{job_id} is waiting for a person: {url} shows an \"are you human?\" check. "
+                               f"Open Website Cloner and complete it in the live view."}).encode()
+
+    def send():
+        try:
+            req = urllib.request.Request(CHALLENGE_WEBHOOK_URL, body, {"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=8).read()
+        except Exception as e:  # noqa: BLE001
+            print(f"Challenge webhook failed: {e}")
+
+    asyncio.get_running_loop().run_in_executor(None, send)
 
 
 def iso(value):
@@ -113,12 +160,26 @@ def job_payload(job: CloneJob) -> dict:
         "stage": job.stage,
         "error": job.error,
         "result": job.result or {},
+        "failure": (job.result or {}).get("failure"),
+        "human": _human_view(job),
         "screenshots": {d: f"/api/clone-jobs/{job.id}/screenshot/{d}" for d in (job.screenshots or [])},
         "userEmail": job.user.email if job.user else None,
         "createdAt": iso(job.created_at),
         "startedAt": iso(job.started_at),
         "finishedAt": iso(job.finished_at),
     }
+
+
+def _human_view(job: CloneJob) -> dict | None:
+    """What the dashboard needs while a person is wanted: timing, permission, and the live view."""
+    if job.status not in ("needs_human", "paused"):
+        return None
+    state = read_state(job)
+    if state.get("state") != "challenge":
+        return None
+    return {"url": state.get("url"), "reason": state.get("reason"), "deadline": state.get("deadline"),
+            "authorized": bool(state.get("authorized")), "viewport": state.get("viewport"),
+            "paused": job.status == "paused"}
 
 
 def _update(job_id: int, **fields) -> None:
@@ -155,6 +216,14 @@ async def run_job(job_id: int) -> None:
         last = {"t": 0.0, "p": -1}
 
         def on_progress(event: dict) -> None:
+            state = event.get("state")
+            if state == "challenge":
+                _update(job_id, status="needs_human", stage="Waiting for a person to complete the check")
+                notify_human_needed(job_id, url, str(event.get("reason") or ""))
+                return
+            if state in ("running", "paused"):
+                _update(job_id, status=state, **({"stage": str(event["stage"])[:255]} if event.get("stage") else {}))
+                return
             percent = min(96, int(event.get("percent") or 0))
             now = time.monotonic()
             # Keep database writes modest: at most ~1/second unless the bar jumps.
@@ -173,6 +242,7 @@ async def run_job(job_id: int) -> None:
             result = await run_node_worker(
                 "clone", on_progress=on_progress, on_start=lambda proc: _processes.__setitem__(job_id, proc),
                 url=url, folderName=folder, mode=mode, screenshotDir=str(shots),
+                controlDir=str(job_dir(entity_id, job_id) / "control"), timeout=CLONE_TIMEOUT_SECONDS,
                 **({"sessionCookies": session_cookies} if session_cookies else {}),
             )
         except RuntimeError as e:
@@ -182,14 +252,27 @@ async def run_job(job_id: int) -> None:
                 with SessionLocal() as db:
                     if not db.execute(select(Project.id).where(Project.folder == folder)).first():
                         shutil.rmtree(CLONED_DIR / folder, ignore_errors=True)  # don't leave a half-cloned folder
+            code = getattr(e, "code", None)
+            failure = None if cancelled else {
+                "code": code or "CLONE_FAILED", "message": str(e)[:600], "hint": FAILURES.get(code or ""),
+                "at": utcnow().isoformat() + "Z"}
             _update(job_id, status="cancelled" if cancelled else "failed", finished_at=utcnow(),
                     stage="Cancelled" if cancelled else "Failed",
-                    error=None if cancelled else str(e)[:1000])
+                    error=None if cancelled else str(e)[:1000],
+                    **({"result": {"failure": failure}} if failure else {}))
+            if failure and code in FAILURES:
+                with SessionLocal() as db:
+                    user = db.get(User, user_id) if user_id else None
+                    log_activity(db, SimpleNamespace(user=user, entity_id=entity_id) if user else None,
+                                 "site.clone_blocked", folder, {"url": url, "job": job_id, "code": code}, entity_id=entity_id)
+                    db.commit()
+            shutil.rmtree(job_dir(entity_id, job_id) / "control", ignore_errors=True)
             return
         finally:
             _processes.pop(job_id, None)
 
         shutil.rmtree(backup, ignore_errors=True)  # the new copy replaces it
+        shutil.rmtree(job_dir(entity_id, job_id) / "control", ignore_errors=True)
         final_folder = sanitize_folder(result.get("folder") or folder) or folder
         _update(job_id, progress=97, stage="Fixing broken images")
         try:
@@ -305,7 +388,7 @@ def cancel_clone_job(job_id: int, request: Request,
     if job.status == "queued":
         job.status, job.stage, job.finished_at = "cancelled", "Cancelled", utcnow()
         _sessions.pop(job.id, None)
-    elif job.status == "running":
+    elif job.status in ("running", "paused", "needs_human"):
         proc = _processes.get(job.id)
         if not proc:
             raise HTTPException(409, "This clone is finishing up and can't be cancelled now.")
@@ -329,3 +412,101 @@ def clone_job_screenshot(job_id: int, device: str,
         raise HTTPException(404, "Screenshot not found.")
     return FileResponse(path, media_type="image/jpeg",
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
+
+
+# ---- Human verification, pause and resume ----------------------------------
+
+def _owned(job: CloneJob, principal: Principal) -> None:
+    if job.user_id != principal.user.id and principal.user.role == "entity_user":
+        raise HTTPException(403, "Only the person who started this clone, or an admin, can do this.")
+
+
+class AuthorizeBody(BaseModel):
+    confirm: bool = False
+
+
+class HumanInput(BaseModel):
+    type: Literal["click", "move", "scroll", "type", "key", "extend"]
+    x: float = 0
+    y: float = 0
+    dy: float = 0
+    text: Optional[str] = Field(default=None, max_length=200)
+    key: Optional[str] = Field(default=None, max_length=20)
+
+
+@router.post("/api/clone-jobs/{job_id}/authorize")
+def authorize_verification(job_id: int, body: AuthorizeBody, request: Request,
+                           principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The person confirms they own the site or have permission. Only then is the check shown."""
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    if job.status not in ("needs_human", "paused"):
+        raise HTTPException(409, "This clone is not waiting for a check.")
+    if not body.confirm:
+        raise HTTPException(400, "Confirm that you own this site or have the owner's permission.")
+    (control_dir(job) / "authorized").write_text(utcnow().isoformat(), "utf-8")
+    log_activity(db, principal, "site.clone_authorized", job.folder, {"job": job.id, "url": job.url},
+                 request, entity_id=job.entity_id)
+    db.commit()
+    return {"success": True}
+
+
+@router.get("/api/clone-jobs/{job_id}/live")
+def live_view(job_id: int, principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    path = control_dir(job) / "live.jpg"
+    if job.status not in ("needs_human", "paused") or not (control_dir(job) / "authorized").is_file() or not path.is_file():
+        raise HTTPException(404, "No live view right now.")
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise HTTPException(404, "No live view right now.")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/api/clone-jobs/{job_id}/input")
+def live_input(job_id: int, body: HumanInput, principal: Principal = Depends(current_principal),
+               db: Session = Depends(get_db)):
+    """A click, key press or scroll from the person completing the check."""
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    inbox = control_dir(job) / "inbox"
+    if job.status != "needs_human" or not (control_dir(job) / "authorized").is_file() or not inbox.is_dir():
+        raise HTTPException(409, "This clone is not waiting for a check.")
+    if len(list(inbox.iterdir())) >= 40:
+        raise HTTPException(429, "Too many actions at once.")
+    name = f"{time.time_ns()}.json"
+    tmp = inbox / f".{name}"
+    tmp.write_text(json.dumps(body.model_dump(exclude_none=True)), "utf-8")
+    tmp.rename(inbox / name)
+    return {"success": True}
+
+
+@router.post("/api/clone-jobs/{job_id}/pause")
+def pause_clone_job(job_id: int, request: Request, principal: Principal = Depends(current_principal),
+                    db: Session = Depends(get_db)):
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    if job.status not in ("running", "needs_human") or job.id not in _processes:
+        raise HTTPException(409, "Only a clone that is running can be paused.")
+    (control_dir(job) / "pause").write_text("1", "utf-8")
+    job.status, job.stage = "paused", "Paused"
+    log_activity(db, principal, "site.clone_paused", job.folder, {"job": job.id}, request, entity_id=job.entity_id)
+    db.commit()
+    return {"success": True}
+
+
+@router.post("/api/clone-jobs/{job_id}/resume")
+def resume_clone_job(job_id: int, request: Request, principal: Principal = Depends(current_principal),
+                     db: Session = Depends(get_db)):
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    if job.status != "paused":
+        raise HTTPException(409, "This clone is not paused.")
+    (control_dir(job) / "pause").unlink(missing_ok=True)
+    waiting = read_state(job).get("state") == "challenge"
+    job.status, job.stage = ("needs_human", "Waiting for a person to complete the check") if waiting else ("running", "Resuming")
+    log_activity(db, principal, "site.clone_resumed", job.folder, {"job": job.id}, request, entity_id=job.entity_id)
+    db.commit()
+    return {"success": True}

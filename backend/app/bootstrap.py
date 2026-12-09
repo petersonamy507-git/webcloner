@@ -41,7 +41,7 @@ def bootstrap() -> None:
         known = set(db.execute(select(Project.folder)).scalars())
 
         # A restart kills running clones; say so, and remove their half-written folders.
-        for job in db.execute(select(CloneJob).where(CloneJob.status.in_(("queued", "running")))).scalars():
+        for job in db.execute(select(CloneJob).where(CloneJob.status.in_(("queued", "running", "paused", "needs_human")))).scalars():
             job.status, job.stage, job.finished_at = "failed", "Interrupted", utcnow()
             job.error = "The server restarted while this clone was running. Start it again."
             backup = CLONED_DIR / f".{job.folder}.previous"

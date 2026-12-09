@@ -9,10 +9,19 @@ WORKER_CONCURRENCY = asyncio.Semaphore(8)
 PROGRESS_PREFIX = "@@progress "
 
 
+class WorkerError(RuntimeError):
+    """A worker failure; `code` is set when the worker named the reason (e.g. VERIFICATION_TIMEOUT)."""
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = code
+
+
 async def run_node_worker(
     action: str,
     on_progress: Optional[Callable[[dict], None]] = None,
     on_start: Optional[Callable[[asyncio.subprocess.Process], None]] = None,
+    timeout: int = WORKER_TIMEOUT_SECONDS,
     **params: Any,
 ) -> dict:
     """Run one action in server/worker.mjs. Progress lines on stderr go to `on_progress`."""
@@ -61,11 +70,11 @@ async def run_node_worker(
             return stdout, stderr_text
 
         try:
-            stdout, stderr = await asyncio.wait_for(run(), timeout=WORKER_TIMEOUT_SECONDS)
+            stdout, stderr = await asyncio.wait_for(run(), timeout=timeout)
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
-            raise RuntimeError(f"Node worker timed out after {WORKER_TIMEOUT_SECONDS}s.")
+            raise RuntimeError(f"Node worker timed out after {timeout}s.")
 
     if not stdout:
         if proc.returncode and proc.returncode < 0:
@@ -81,5 +90,5 @@ async def run_node_worker(
         raise RuntimeError(stderr.strip() or f"Node worker exited with code {proc.returncode}.")
 
     if not result.get("success", True) and result.get("error"):
-        raise RuntimeError(result["error"])
+        raise WorkerError(result["error"], result.get("code"))
     return result
