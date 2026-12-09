@@ -298,14 +298,19 @@ async function captureHomepage(page, url, { report, screenshotDir, manualCheck =
       // Some checks clear by themselves for an ordinary page load: give it a moment.
       await new Promise((resolve) => setTimeout(resolve, 8000));
       if (await isBotCheckPage(page)) {
-        if (!manualCheck) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true });
+        if (!manualCheck) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true, code: BLOCKED_CODE });
         await waitForPerson(page);
         // Load the real page again, so the saved HTML is the website and not the check.
         rawHtml = '';
         await page.goto(url, { waitUntil: 'load', timeout: 45000 }).catch(() => {});
-        if (await isBotCheckPage(page)) throw new Error(BOT_CHECK_MESSAGE);
+        if (await isBotCheckPage(page)) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { code: BLOCKED_CODE });
         report.restricted = report.restricted.filter((r) => !['captcha', 'forbidden'].includes(r.kind));
       }
+    }
+    // A refused or overloaded answer with next to nothing on it is an error page, not the website.
+    if (!manualCheck && [403, 429, 503].includes(status)
+      && await page.evaluate(() => (document.body?.innerText || '').trim().length < 700).catch(() => false)) {
+      throw Object.assign(new Error(`Authorized access required. Allowlist the cloning server IP. The website answered HTTP ${status}, so it was not cloned.`), { code: BLOCKED_CODE });
     }
     const { html } = await settleAndSnapshot(page, report, rawHtml);
     const finalUrl = normalizeCrawlUrl(page.url()) || url;
@@ -323,7 +328,9 @@ export async function isBotCheckPage(page) {
   return Boolean(seen) && seen.text.length < 700 && BOT_CHECK.test(`${seen.title}\n${seen.text}`);
 }
 
-export const BOT_CHECK_MESSAGE = 'This website blocks automated tools with an "are you human?" check, so it was not cloned. '
+export const BLOCKED_CODE = 'HUMAN_VERIFICATION_REQUIRED';
+export const BOT_CHECK_MESSAGE = 'Authorized access required. Allowlist the cloning server IP. '
+  + 'This website blocks automated tools with an "are you human?" check, so it was not cloned. '
   + 'If it is your site or you have the owner\'s permission, ask for this server\'s IP address to be allowed (or the check paused) and clone again.';
 
 /** The user completes the check themselves in the open window. Nothing here touches it. */
@@ -338,7 +345,7 @@ async function waitForPerson(page, timeoutMs = 300000) {
     clear = text && !(text.length < 700 && BOT_CHECK.test(text)) ? clear + 1 : 0;
     if (clear >= 2) return;
   }
-  throw new Error('The "are you human?" check was not completed within 5 minutes, so the site was not cloned.');
+  throw Object.assign(new Error('The "are you human?" check was not completed within 5 minutes, so the site was not cloned.'), { code: BLOCKED_CODE });
 }
 
 /** Load one sub-page in the browser and snapshot it like the home page. */

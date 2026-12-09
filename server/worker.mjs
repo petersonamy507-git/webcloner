@@ -90,7 +90,7 @@ async function handleClone(input) {
           result = await puppeteerClone(url, folderName, { ...options, manualCheck: true });
         }
       } catch (err) {
-        if (/are you human/i.test(err.message)) throw err; // a plain download would only save the check screen
+        if (err.code === 'HUMAN_VERIFICATION_REQUIRED') throw err; // a plain download would only save the block page
         console.warn('Puppeteer failed, falling back to static:', err.message);
         const cloner = new WebsiteCloner(url, folderName);
         result = await cloner.clone({ maxPages });
@@ -401,6 +401,6 @@ try {
   const result = await handler(input);
   process.stdout.write(JSON.stringify(result));
 } catch (err) {
-  process.stdout.write(JSON.stringify({ success: false, error: err.message }));
+  process.stdout.write(JSON.stringify({ success: false, error: err.message, ...(err.code === 'HUMAN_VERIFICATION_REQUIRED' ? { code: err.code } : {}) }));
   process.exit(1);
 }
