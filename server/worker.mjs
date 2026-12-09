@@ -82,6 +82,7 @@ async function handleClone(input) {
       try {
         result = await puppeteerClone(url, folderName, { maxPages, screenshotDir: input.screenshotDir || '', sessionCookies });
       } catch (err) {
+        if (err.botCheck) throw err; // a plain download would only save the check screen
         console.warn('Puppeteer failed, falling back to static:', err.message);
         const cloner = new WebsiteCloner(url, folderName);
         result = await cloner.clone({ maxPages });

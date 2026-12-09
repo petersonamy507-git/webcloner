@@ -10,6 +10,7 @@ import fs from 'fs';
 import { keepImages } from './css-guard.mjs';
 import { THEME_REQUEST } from './theme-engine.mjs';
 import { recolorBanners } from './theme-banners.mjs';
+import { logoColorRequest, findLogo, logoPalette, themeFromPalette } from './logo-colors.mjs';
 import { translationTarget, translateSite } from './translate-site.mjs';
 import path from 'path';
 import * as cheerio from 'cheerio';
@@ -23,7 +24,9 @@ const EDIT_CSS = 'assets/css/cloner-ai-edits.css';
 const EDITABLE_EXT = /\.(html?|css|php)$/i;
 const ASSET_TOKEN = /\{\{asset:(\d+)\}\}/g;
 const SITE_IMAGE_TOKEN = /\{\{site:(\d+)\}\}/g;
-const GENERATED_TOKEN = /\{\{generated\}\}/g;
+const GENERATED_TOKEN = /\{\{generated(?::(\d+))?\}\}/g;
+const ICON_TOKEN = /\{\{icon:(\d+)\}\}/g;
+const MAX_NEW_IMAGES = 8;
 const IMAGE_FILE = /\.(png|jpe?g|webp|gif|svg|avif)$/i;
 const IMAGE_SIZES = ['1024x1024', '1536x1024', '1024x1536'];
 // New code the model may not add: it could run in every visitor's browser.
@@ -154,7 +157,8 @@ Return JSON only:
   "summary": "one or two sentences describing what you changed",
   "edits": [{ "file": "relative/path.html", "find": "exact text copied from the source", "replace": "new text" }],
   "css": "new CSS rules to add (or empty string)",
-  "generateImage": null
+  "icons": [],
+  "generateImages": []
 }
 
 Rules:
@@ -171,13 +175,16 @@ Rules:
 - To use one of the workspace assets, write {{asset:ID}} where its URL goes (in HTML src/href or CSS url()). The server turns it into the right path.
 - Changing an image: never give up because no file was uploaded. In order:
   1. Look through SITE IMAGES for one that matches what the user wants (by file name, alt text or nearby text such as a product name) and use it with {{site:ID}}. Prefer a workspace asset if the user refers to one.
-  2. If none fits, create one: add "generateImage": { "prompt": "...", "size": "1024x1024" | "1536x1024" | "1024x1536" } to your answer and write {{generated}} where its URL goes. Pick the size closest to the selected element's shape. Write the prompt as a detailed description of a realistic, professional image that matches the look of the image being replaced (style, background, framing, lighting; use the screenshots). No text, logos or trademarks in it unless the user asks for them.
+  2. If none fits, create one. Several images can be changed in one answer; give each its own.
+- Icons, category/genre symbols, badges and simple text logos: draw them yourself. Add them to "icons": ["<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 64 64\\">…</svg>", …] and write {{icon:1}}, {{icon:2}}… as the image URL. Match the existing icons' shape (viewBox ratio = the width/height on the tag), style and colour; each icon must clearly show its own subject (e.g. a magnifier for mystery, a heart for romance). Only plain shapes, paths, gradients and <text>.
+- Photographs and illustrations: add "generateImages": [{ "prompt": "...", "size": "1024x1024" | "1536x1024" | "1024x1536" }] (at most 8) and write {{generated:1}}, {{generated:2}}… where their URLs go. Write each prompt as a detailed description matching the look of the image being replaced. No text, logos or trademarks in it unless the user asks for them.
+- The SOURCE blocks are the page as it is. Look through all of it for the section the user means (logo strips and carousels are often a <ul> or a "slider"/"partner" block).
 - When you replace an <img>, update every source of it so the new image really shows: src, srcset, data-src, data-srcset, data-lazy-src and any <source srcset> in the same <picture> (point them at the new image, or remove srcset/<source>). Keep the element's classes, alt (update it to describe the new image) and size.
 - Screenshots show what the user is looking at; use them to understand which part and what change they mean.
 - If the request can't be done safely, return no edits, empty css, and explain why in summary.`;
 }
 
-function buildUserText({ page, prompt, selection, sourceExcerpt, pageExcerpt, cssContext, assets, siteImages = [], failures }) {
+function buildUserText({ page, prompt, selection, sourceExcerpt, pageExcerpt, cssContext, assets, siteImages = [], svgNotes = '', failures }) {
   const parts = [`User request: ${prompt}`, `Current page file: ${page}`];
   if (selection) {
     parts.push(`Selected element: <${selection.tag || '?'}>${selection.label ? ` "${String(selection.label).slice(0, 80)}"` : ''}` +
@@ -197,15 +204,31 @@ First decide what the request is about. If it is about the selected element ("th
   parts.push(siteImages.length
     ? `SITE IMAGES (already in this site; use with {{site:ID}}):\n${siteImages.map((img) => `- {{site:${img.id}}} ${img.sitePath}${img.alt ? ` alt="${img.alt.slice(0, 80)}"` : ''}${img.near ? ` near "${img.near}"` : ''}`).join('\n')}`
     : 'SITE IMAGES: none.');
+  if (svgNotes) parts.push(`Colours of the SVG images now on the page (a replacement must use the same colour so it stays visible):\n${svgNotes}`);
   if (failures?.length) {
     parts.push(`Your previous answer could not be applied:\n${failures.map((f) => `- ${f}`).join('\n')}\nReturn the full corrected answer.`);
   }
   return parts.join('\n\n');
 }
 
-function pageExcerptFor(html, hasSelection) {
-  const body = (html.match(/<body\b[\s\S]*<\/body>/i) || [html])[0];
-  const limit = hasSelection ? 6000 : 26000;
+/** The AI can't see image files: say which colours the page's SVG icons and logos are drawn in. */
+function svgColors(siteDir, page, html) {
+  const lines = [];
+  for (const src of new Set([...html.matchAll(/<img\b[^>]*?\ssrc=["']([^"']+\.svg)["']/gi)].map((m) => m[1]))) {
+    const file = localImageFile(siteDir, page, src);
+    if (!file || lines.length >= 40) continue;
+    const code = fs.readFileSync(file, 'utf8').slice(0, 200000);
+    const colors = [...code.matchAll(/(?:fill|stroke)\s*[=:]\s*["']?(#[0-9a-f]{3,8}|white|black)\b/gi)].map((m) => m[1].toLowerCase());
+    const top = [...new Set(colors)].sort((a, b) => colors.filter((c) => c === b).length - colors.filter((c) => c === a).length).slice(0, 3);
+    lines.push(`${src}: ${top.join(', ') || 'default black'}`);
+  }
+  return lines.join('\n');
+}
+
+function pageExcerptFor(html, limit = 140000) {
+  // Scripts and comments are dropped to fit the whole page; what remains is copied exactly.
+  const body = (html.match(/<body\b[\s\S]*<\/body>/i) || [html])[0]
+    .replace(/<script\b[\s\S]*?<\/script>|<!--[\s\S]*?-->/gi, '');
   return body.length > limit ? `${body.slice(0, limit)}\n<!-- …page continues, truncated… -->` : body;
 }
 
@@ -245,13 +268,23 @@ function resolveAssets(text, fileRel, assetsById, used, errors, extra = {}) {
       }
       return rel(img.sitePath);
     })
-    .replace(GENERATED_TOKEN, (token) => {
-      if (!extra.generatedPath) {
-        errors.push('{{generated}} is used but "generateImage" with a prompt is missing.');
+    .replace(GENERATED_TOKEN, (token, id) => {
+      const job = extra.jobs?.[Number(id || 1) - 1];
+      if (!job) {
+        errors.push(`${token} is used but there is no matching "generateImages" entry with a prompt.`);
         return token;
       }
-      extra.generatedUsed = true;
-      return rel(extra.generatedPath);
+      job.used = true;
+      return rel(job.path);
+    })
+    .replace(ICON_TOKEN, (token, id) => {
+      const icon = extra.icons?.[Number(id) - 1];
+      if (!icon) {
+        errors.push(`${token} has no matching entry in "icons" with a safe, complete <svg>.`);
+        return token;
+      }
+      icon.used = true;
+      return rel(icon.path);
     });
 }
 
@@ -415,6 +448,24 @@ For a general theme change, set primary and accent to the new colors and seconda
   };
 }
 
+async function themeFromLogo(siteDir, note, images, assets) {
+  const logo = findLogo(siteDir, { prompt: note, images, assets });
+  if (!logo) throw new Error('No logo found. Upload it to the asset library or attach it to the request.');
+  const theme = themeFromPalette(await logoPalette(logo.src));
+  if (!theme) throw new Error(`${logo.name} has no colours to use (it looks white or empty).`);
+  const result = applyTheme(siteDir, theme);
+  if (result.filesChanged) await recolorBanners(siteDir, result.previous, result.theme);
+  return {
+    success: true,
+    changed: result.filesChanged > 0,
+    summary: result.filesChanged
+      ? `Matched the website to ${logo.name}: primary ${theme.primary}, accent ${theme.accent}, header and footer ${theme.secondary}.`
+      : 'The website already uses the logo’s colours.',
+    filesChanged: ['assets/css/cloner-site-theme.css'],
+    assetsUsed: [],
+  };
+}
+
 export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', images = [], selection = null, assets = [] }) {
   const note = String(prompt || '').trim();
   if (!note) throw new Error('Describe the change you want.');
@@ -427,6 +478,7 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
   const sel = selection && (selection.outerHTML || selection.elementId || selection.tag) ? selection : null;
   const language = translationTarget(note);
   if (language) return translateSite(siteDir, language);
+  if (logoColorRequest(note)) return themeFromLogo(siteDir, note, images, assets);
   if (THEME_REQUEST.test(note)) return aiChangeTheme(siteDir, apiKey, note, images);
   const sourceExcerpt = rawSourceFor(html, sel);
   const areas = namedAreas(html, note);
@@ -435,17 +487,27 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
     prompt: note,
     selection: sel,
     sourceExcerpt,
-    pageExcerpt: pageExcerptFor(html, Boolean(sourceExcerpt)),
+    pageExcerpt: pageExcerptFor(html),
+    svgNotes: svgColors(siteDir, pageTarget.rel, html),
     cssContext: [relatedCss(siteDir, sel), areas.classes ? relatedCss(siteDir, { classes: areas.classes }) : ''].filter(Boolean).join('\n'),
     assets,
     siteImages: siteImageCatalog(siteDir, pageTarget.rel),
   };
   const assetsById = new Map(assets.map((a) => [Number(a.id), a]));
-  const generatedPath = `images/ai/generated-${Date.now()}.png`;
-  const extraFor = (p) => ({
-    siteImages: context.siteImages,
-    generatedPath: p?.generateImage?.prompt ? generatedPath : '',
-  });
+  const stamp = Date.now();
+  const extraFor = (p) => {
+    const asked = Array.isArray(p?.generateImages) && p.generateImages.length ? p.generateImages : [p?.generateImage];
+    return {
+      siteImages: context.siteImages,
+      jobs: asked.filter((j) => j?.prompt).slice(0, MAX_NEW_IMAGES)
+        .map((j, i) => ({ ...j, path: `images/ai/generated-${stamp}-${i + 1}.png` })),
+      icons: (Array.isArray(p?.icons) ? p.icons : []).slice(0, 20).map((svg, i) => {
+        const code = String(svg || '').trim();
+        const safe = /^<svg\b[\s\S]*<\/svg>$/i.test(code) && !countUnsafe(code) && !/<foreignObject|\bhref\s*=\s*["'](?!#)/i.test(code);
+        return safe ? { code: code.includes('xmlns=') ? code : code.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"'), path: `images/ai/icon-${stamp}-${i + 1}.svg` } : null;
+      }),
+    };
+  };
 
   let plan = await askModel(apiKey, buildUserText(context), images);
   let extra = extraFor(plan);
@@ -462,26 +524,32 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
     return { success: true, changed: false, summary: plan.summary || 'No change was needed.', filesChanged: [], assetsUsed: [] };
   }
 
-  // A new image the plan asked for: made before anything is written, so a failed
-  // generation leaves the site untouched.
+  // New images are made before anything is written, so a failed generation leaves the site untouched.
   let generatedImage = null;
-  if (extra.generatedUsed) {
-    const size = IMAGE_SIZES.includes(plan.generateImage.size) ? plan.generateImage.size : '1024x1024';
-    // Nano Banana 2 (Gemini); the image being replaced goes along as the reference.
-    const reference = currentImageReference(siteDir, pageTarget.rel, sel);
+  const jobs = extra.jobs.filter((j) => j.used);
+  if (jobs.length) {
+    // The image being replaced goes along as the reference when there is just one.
+    const reference = jobs.length === 1 ? currentImageReference(siteDir, pageTarget.rel, sel) : null;
     let made;
     try {
-      made = await generateImage(plan.generateImage.prompt, {
-        size: sel?.width && sel?.height ? { width: sel.width, height: sel.height } : size,
+      made = await Promise.all(jobs.map((job) => generateImage(job.prompt, {
+        size: jobs.length === 1 && sel?.width && sel?.height ? { width: sel.width, height: sel.height }
+          : (IMAGE_SIZES.includes(job.size) ? job.size : '1024x1024'),
         references: reference ? [reference] : [],
-      });
+      })));
     } catch (err) {
       throw new Error(`Couldn't create the new image, so nothing was changed. ${err.message}`);
     }
-    const saved = saveGenerated(siteDir, generatedPath, made);
-    for (const [rel, text] of result.files) result.files.set(rel, saved.swap(text));
-    result.css = saved.swap(result.css);
-    generatedImage = saved.finalPath;
+    jobs.forEach((job, i) => {
+      const saved = saveGenerated(siteDir, job.path, made[i]);
+      for (const [rel, text] of result.files) result.files.set(rel, saved.swap(text));
+      result.css = saved.swap(result.css);
+      generatedImage = saved.finalPath;
+    });
+  }
+  for (const icon of extra.icons.filter((i) => i?.used)) {
+    fs.mkdirSync(path.join(siteDir, 'images/ai'), { recursive: true });
+    fs.writeFileSync(path.join(siteDir, icon.path), icon.code);
   }
 
   // Everything validated; now write.
@@ -642,7 +710,7 @@ export async function aiInsertSection(siteDir, { page = 'index.html', prompt = '
     `NEARBY SECTION (style reference, exactly as in the file):\n${nearby}`,
     `Existing CSS for nearby elements (read-only):\n${relatedCss(siteDir, sel) || 'none found'}`,
     theme ? `Site theme colors:\n${theme}` : '',
-    `SOURCE ${pageTarget.rel} (excerpt of the page):\n${pageExcerptFor(html, true)}`,
+    `SOURCE ${pageTarget.rel} (excerpt of the page):\n${pageExcerptFor(html, 6000)}`,
     assets.length ? `Workspace assets you may use:\n${assets.map((a) => `- {{asset:${a.id}}} ${a.kind} "${a.fileName}"`).join('\n')}` : 'Workspace assets: none.',
     siteImages.length ? `SITE IMAGES (use with {{site:ID}}):\n${siteImages.map((img) => `- {{site:${img.id}}} ${img.sitePath}${img.alt ? ` alt="${img.alt.slice(0, 80)}"` : ''}`).join('\n')}` : 'SITE IMAGES: none.',
     failures.length ? `Your previous answer could not be used:\n${failures.map((f) => `- ${f}`).join('\n')}\nReturn the full corrected answer.` : '',
@@ -653,7 +721,7 @@ export async function aiInsertSection(siteDir, { page = 'index.html', prompt = '
   const build = (plan) => {
     const errors = [];
     const used = new Set();
-    const extra = { siteImages, generatedPath: plan?.generateImage?.prompt ? generatedPath : '' };
+    const extra = { siteImages, jobs: plan?.generateImage?.prompt ? [{ path: generatedPath }] : [] };
     const inner = resolveAssets(String(plan?.html || ''), pageTarget.rel, assetsById, used, errors, extra).trim();
     const css = resolveAssets(String(plan?.css || ''), EDIT_CSS, assetsById, used, errors, extra).trim();
     if (!inner) errors.push('"html" is empty.');
@@ -674,7 +742,7 @@ export async function aiInsertSection(siteDir, { page = 'index.html', prompt = '
   if (built.errors.length) throw new Error(`The AI's section couldn't be added safely, so nothing was changed. ${built.errors[0]}`);
 
   let generatedImage = null;
-  if (built.extra.generatedUsed) {
+  if (built.extra.jobs[0]?.used) {
     const size = IMAGE_SIZES.includes(plan.generateImage.size) ? plan.generateImage.size : '1536x1024';
     let made;
     try {

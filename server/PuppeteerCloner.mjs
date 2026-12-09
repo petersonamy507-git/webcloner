@@ -294,6 +294,11 @@ async function captureHomepage(page, url, { report, screenshotDir } = {}) {
         console.warn('popup screenshot skipped:', err.message);
       }
     }
+    if (await isBotCheckPage(page)) {
+      // Some checks clear by themselves for an ordinary page load: give it a moment.
+      await new Promise((resolve) => setTimeout(resolve, 8000));
+      if (await isBotCheckPage(page)) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true });
+    }
     const { html } = await settleAndSnapshot(page, report, rawHtml);
     const finalUrl = normalizeCrawlUrl(page.url()) || url;
     return { html, finalUrl };
@@ -301,6 +306,17 @@ async function captureHomepage(page, url, { report, screenshotDir } = {}) {
     page.off('response', captureDocument);
   }
 }
+
+const BOT_CHECK = /checking your browser|verify(ing)? (that )?you('| a)re (a )?human|i am human|are you a robot|just a moment|attention required/i;
+
+/** True when the whole page is only the site's "are you human?" screen, not the website. */
+export async function isBotCheckPage(page) {
+  const seen = await page.evaluate(() => ({ title: document.title, text: (document.body?.innerText || '').trim() })).catch(() => null);
+  return Boolean(seen) && seen.text.length < 700 && BOT_CHECK.test(`${seen.title}\n${seen.text}`);
+}
+
+export const BOT_CHECK_MESSAGE = 'This website blocks automated tools with an "are you human?" check, so it was not cloned. '
+  + 'If it is your site or you have the owner\'s permission, ask for this server\'s IP address to be allowed (or the check paused) and clone again.';
 
 /** Load one sub-page in the browser and snapshot it like the home page. */
 async function capturePageInBrowser(page, url, report) {

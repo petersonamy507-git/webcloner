@@ -57,6 +57,10 @@
     /* Every section stays selectable, even when the site disables pointer events on it
        (sliders, animated layers) or covers it with a transparent overlay. */
     html.cloner-editor-mode [data-cloner-id] { pointer-events: auto !important; }
+    /* ...except empty click-through layers (closed side panels, decorative overlays):
+       making those clickable would block everything underneath them. */
+    html.cloner-editor-mode [data-cloner-passthrough],
+    html.cloner-editor-mode [data-cloner-passthrough] [data-cloner-id] { pointer-events: none !important; }
     [data-cloner-id] { cursor: pointer !important; transition: outline 0.12s; }
     [data-cloner-id]:hover { outline: 2px dashed #3b82f6 !important; outline-offset: 2px; }
     [data-cloner-selected] { outline: 2px solid #3b82f6 !important; outline-offset: 2px; }
@@ -148,8 +152,27 @@
     });
   }
 
+  /** Layers the site itself lets clicks pass through, and that hold nothing to edit. */
+  const passthroughSeen = new WeakSet();
+  function markPassthrough() {
+    if (!document.body) return;
+    const fresh = [...document.body.querySelectorAll('div,span,section,aside,ul')].filter((el) => !passthroughSeen.has(el));
+    if (!fresh.length) return;
+    // Read the site's own pointer-events, without the editor's rules.
+    if (style.sheet) style.sheet.disabled = true;
+    const layers = fresh.filter((el) => {
+      passthroughSeen.add(el);
+      const cs = getComputedStyle(el);
+      if (cs.pointerEvents !== 'none' || el.parentElement.closest('[data-cloner-passthrough]')) return false;
+      return !el.innerText.trim() && !el.querySelector('img,video,iframe,input,textarea,select,button,a[href]');
+    });
+    if (style.sheet) style.sheet.disabled = false;
+    layers.forEach((el) => el.setAttribute('data-cloner-passthrough', '1'));
+  }
+
   function assignIds() {
     hideEditorPopups();
+    markPassthrough();
     document.querySelectorAll(EDITABLE).forEach((el) => {
       if (el.closest('.cloner-edit-hint,.cloner-rt-toolbar') || SKIP_TAGS.has(el.tagName.toLowerCase())) return;
       // Inner parts of an inline <svg> are not separate elements; the svg itself is selectable.
@@ -899,6 +922,7 @@
       if (s.hasAttribute('data-cloner-bridge') || s.textContent.includes('__clonerEditorActive')) s.remove();
     });
     root.querySelectorAll('[data-cloner-hidden-popup]').forEach((el) => el.removeAttribute('data-cloner-hidden-popup'));
+    root.querySelectorAll('[data-cloner-passthrough]').forEach((el) => el.removeAttribute('data-cloner-passthrough'));
     root.querySelectorAll('[data-cloner-id],[data-cloner-selected],[data-cloner-inline]').forEach((el) => {
       el.removeAttribute('data-cloner-id');
       el.removeAttribute('data-cloner-selected');
