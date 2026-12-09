@@ -259,7 +259,7 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
   return { html, rendered };
 }
 
-async function captureHomepage(page, url, { report, screenshotDir } = {}) {
+async function captureHomepage(page, url, { report, screenshotDir, manualCheck = false } = {}) {
   let rawHtml = '';
   const captureDocument = async (response) => {
     try {
@@ -297,7 +297,15 @@ async function captureHomepage(page, url, { report, screenshotDir } = {}) {
     if (await isBotCheckPage(page)) {
       // Some checks clear by themselves for an ordinary page load: give it a moment.
       await new Promise((resolve) => setTimeout(resolve, 8000));
-      if (await isBotCheckPage(page)) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true });
+      if (await isBotCheckPage(page)) {
+        if (!manualCheck) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true });
+        await waitForPerson(page);
+        // Load the real page again, so the saved HTML is the website and not the check.
+        rawHtml = '';
+        await page.goto(url, { waitUntil: 'load', timeout: 45000 }).catch(() => {});
+        if (await isBotCheckPage(page)) throw new Error(BOT_CHECK_MESSAGE);
+        report.restricted = report.restricted.filter((r) => !['captcha', 'forbidden'].includes(r.kind));
+      }
     }
     const { html } = await settleAndSnapshot(page, report, rawHtml);
     const finalUrl = normalizeCrawlUrl(page.url()) || url;
@@ -317,6 +325,21 @@ export async function isBotCheckPage(page) {
 
 export const BOT_CHECK_MESSAGE = 'This website blocks automated tools with an "are you human?" check, so it was not cloned. '
   + 'If it is your site or you have the owner\'s permission, ask for this server\'s IP address to be allowed (or the check paused) and clone again.';
+
+/** The user completes the check themselves in the open window. Nothing here touches it. */
+async function waitForPerson(page, timeoutMs = 300000) {
+  reportProgress(12, 'Complete the "are you human?" check in the browser window that just opened');
+  await page.bringToFront().catch(() => {});
+  let clear = 0;
+  for (const end = Date.now() + timeoutMs; Date.now() < end;) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Count only successful reads: the page can't be read while it is navigating.
+    const text = await page.evaluate(() => `${document.title}\n${(document.body?.innerText || '').trim()}`).catch(() => null);
+    clear = text && !(text.length < 700 && BOT_CHECK.test(text)) ? clear + 1 : 0;
+    if (clear >= 2) return;
+  }
+  throw new Error('The "are you human?" check was not completed within 5 minutes, so the site was not cloned.');
+}
 
 /** Load one sub-page in the browser and snapshot it like the home page. */
 async function capturePageInBrowser(page, url, report) {
@@ -514,7 +537,7 @@ export async function puppeteerClone(url, folderName, options = {}) {
   if (!executablePath) throw new Error('Chrome not found. Install Google Chrome or run: npx puppeteer browsers install chrome');
 
   let browser = await puppeteer.default.launch({
-    headless: true,
+    headless: !options.manualCheck, // a person has to see the window to complete a check
     executablePath,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
@@ -527,9 +550,12 @@ export async function puppeteerClone(url, folderName, options = {}) {
     await guardPage(tab, pageOrigin, access);
     if (sessionCookies.length) await tab.setCookie(...sessionCookies);
     await tab.setViewport({ width: 1440, height: 900 });
-    await tab.setUserAgent(
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-    );
+    // In the window a person uses, the browser keeps its own identity.
+    if (!options.manualCheck) {
+      await tab.setUserAgent(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      );
+    }
     await tab.setRequestInterception(true);
     tab.on('request', (req) => {
       if (BLOCKED_URL_RE.test(req.url())) { req.abort(); return; }
@@ -548,6 +574,7 @@ export async function puppeteerClone(url, folderName, options = {}) {
     const { html: homeHtml, finalUrl: homeFinalUrl } = await captureHomepage(page, pageUrl, {
       report: access,
       screenshotDir: options.screenshotDir,
+      manualCheck: options.manualCheck,
     });
     reportProgress(20, 'Home page captured');
     const homeRendered = await snapshotHtml(page).catch(() => '');

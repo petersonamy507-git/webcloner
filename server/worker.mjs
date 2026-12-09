@@ -80,9 +80,17 @@ async function handleClone(input) {
   try {
     if (mode !== 'static' && (await canUsePuppeteer())) {
       try {
-        result = await puppeteerClone(url, folderName, { maxPages, screenshotDir: input.screenshotDir || '', sessionCookies });
+        const options = { maxPages, screenshotDir: input.screenshotDir || '', sessionCookies };
+        try {
+          result = await puppeteerClone(url, folderName, options);
+        } catch (err) {
+          // Open a visible window for the user to complete the check, where there is a screen.
+          const hasScreen = process.platform !== 'linux' || Boolean(process.env.DISPLAY);
+          if (!err.botCheck || !hasScreen || process.env.CLONER_MANUAL_CHECK === '0') throw err;
+          result = await puppeteerClone(url, folderName, { ...options, manualCheck: true });
+        }
       } catch (err) {
-        if (err.botCheck) throw err; // a plain download would only save the check screen
+        if (/are you human/i.test(err.message)) throw err; // a plain download would only save the check screen
         console.warn('Puppeteer failed, falling back to static:', err.message);
         const cloner = new WebsiteCloner(url, folderName);
         result = await cloner.clone({ maxPages });
