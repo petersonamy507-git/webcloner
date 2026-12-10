@@ -7,9 +7,11 @@
  */
 import { linkAnimationReplay } from './animation-replay.mjs';
 import fs from 'fs';
+import vm from 'vm';
 import { keepImages } from './css-guard.mjs';
 import { THEME_REQUEST } from './theme-engine.mjs';
 import { recolorBanners } from './theme-banners.mjs';
+import { POPUP_REQUEST, removePopups } from './popup-remover.mjs';
 import { logoColorRequest, findLogo, logoPalette, themeFromPalette } from './logo-colors.mjs';
 import { translationTarget, translateSite } from './translate-site.mjs';
 import path from 'path';
@@ -157,6 +159,7 @@ Return JSON only:
   "summary": "one or two sentences describing what you changed",
   "edits": [{ "file": "relative/path.html", "find": "exact text copied from the source", "replace": "new text" }],
   "css": "new CSS rules to add (or empty string)",
+  "script": "plain JavaScript for behaviour HTML and CSS cannot do (or empty string)",
   "icons": [],
   "generateImages": []
 }
@@ -171,11 +174,11 @@ Rules:
 - A background colour change to an area such as the header must also cover the wrappers inside it that paint their own background, and keep its text, links and icons readable. Use background-color, never the "background" shorthand, and never remove or cover an existing image or background image unless asked.
 - Moving something (e.g. centring the logo) is a layout change: adjust the flex/grid/width of its containers so it really ends up there without overlapping the menu or buttons, on desktop and mobile.
 - Use "edits" for text, structure, images and attributes.
-- Never add <script>, inline event handlers (onclick=...), javascript: links, iframes, objects or embeds.
+- Never add <script> tags, inline event handlers (onclick=...), javascript: links, iframes, objects or embeds in "edits". Behaviour that needs JavaScript (countdown timers, tabs, toggles, counters, sliders, scroll effects, show/hide on click) goes ONLY in the "script" field: add the markup with "edits" (give elements ids/classes) and write plain DOM code that finds them. It runs once the page has loaded. No network calls (fetch, XMLHttpRequest, WebSocket, beacon), no eval or new Function, no document.write, no cookies or storage, no navigation or window.open, no external URLs, no creating script or iframe elements. For a countdown with no date given, pick a sensible end (e.g. 3 days from the first visit using a variable in the script) and say so in the summary.
 - To use one of the workspace assets, write {{asset:ID}} where its URL goes (in HTML src/href or CSS url()). The server turns it into the right path.
 - Changing an image: never give up because no file was uploaded. In order:
-  1. Look through SITE IMAGES for one that matches what the user wants (by file name, alt text or nearby text such as a product name) and use it with {{site:ID}}. Prefer a workspace asset if the user refers to one.
-  2. If none fits, create one. Several images can be changed in one answer; give each its own.
+  1. Look through SITE IMAGES for one that matches what the user wants (by file name, alt text or nearby text such as a product name) and use it with {{site:ID}}. Prefer a workspace asset if the user refers to one. Only reuse a site image if it is clearly a DIFFERENT picture from the one being replaced: a near-identical image is the same as no change.
+  2. If none fits, or the user only said to "change" the image without saying to what, create one that looks clearly different from the current image but suits the page's topic and style (hero/banner images: wide, 1536x1024). Several images can be changed in one answer; give each its own.
 - Icons, category/genre symbols, badges and simple text logos: draw them yourself. Add them to "icons": ["<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 64 64\\">…</svg>", …] and write {{icon:1}}, {{icon:2}}… as the image URL. Match the existing icons' shape (viewBox ratio = the width/height on the tag), style and colour; each icon must clearly show its own subject (e.g. a magnifier for mystery, a heart for romance). Only plain shapes, paths, gradients and <text>.
 - Photographs and illustrations: add "generateImages": [{ "prompt": "...", "size": "1024x1024" | "1536x1024" | "1024x1536" }] (at most 8) and write {{generated:1}}, {{generated:2}}… where their URLs go. Write each prompt as a detailed description matching the look of the image being replaced. No text, logos or trademarks in it unless the user asks for them.
 - The SOURCE blocks are the page as it is. Look through all of it for the section the user means (logo strips and carousels are often a <ul> or a "slider"/"partner" block).
@@ -289,6 +292,29 @@ function resolveAssets(text, fileRel, assetsById, used, errors, extra = {}) {
 }
 
 /** Validate a plan against the files in memory. Returns the new file contents or the reasons it failed. */
+const BAD_SCRIPT = [
+  [/\b(eval|Function)\s*\(/, 'eval / new Function'],
+  [/\bdocument\s*\.\s*write(ln)?\b/, 'document.write'],
+  [/\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts)\b/, 'network access'],
+  [/\bimport\s*[(\{*'"]|\bimport\s+\w/, 'imports'],
+  [/\b(localStorage|sessionStorage|indexedDB|cookie)\b/, 'storage or cookies'],
+  [/\b(location|history)\s*[.=\[]|window\s*\.\s*open|\b(top|parent)\s*\./, 'navigation'],
+  [/https?:\/\/|\/\/[a-z0-9-]+\.[a-z]{2,}/i, 'external URLs'],
+  [/createElement\s*\(\s*['"`](script|iframe|object|embed)/i, 'creating script or iframe elements'],
+  [/<\s*\/?\s*script\b/i, 'script tags'],
+];
+
+/** The optional behaviour script: syntax checked and screened, never run here. */
+function checkScript(code, errors) {
+  const text = String(code ?? '').trim();
+  if (!text) return '';
+  if (text.length > 8000) { errors.push('The script is too long (limit 8000 characters).'); return ''; }
+  const bad = BAD_SCRIPT.find(([re]) => re.test(text));
+  if (bad) { errors.push(`The script uses ${bad[1]}, which isn't allowed.`); return ''; }
+  try { new vm.Script(text); } catch (e) { errors.push(`The script has a syntax error: ${e.message}`); return ''; }
+  return text;
+}
+
 export function planChanges(siteDir, plan, assetsById, extra = {}) {
   const errors = [];
   const files = new Map();
@@ -325,10 +351,11 @@ export function planChanges(siteDir, plan, assetsById, extra = {}) {
     const open = (css.match(/\{/g) || []).length;
     if (open !== (css.match(/\}/g) || []).length) errors.push('The CSS has unbalanced braces.');
   }
+  const script = checkScript(plan.script, errors);
   for (const [rel, text] of files) {
     if (/\.html?$/i.test(rel) && !cheerio.load(text)('body').length) errors.push(`${rel} would no longer be a valid page.`);
   }
-  return { errors, files, css, used };
+  return { errors, files, css, used, script };
 }
 
 export function linkEditCss(siteDir) {
@@ -478,6 +505,8 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
   const sel = selection && (selection.outerHTML || selection.elementId || selection.tag) ? selection : null;
   const language = translationTarget(note);
   if (language) return translateSite(siteDir, language);
+  // Popups are often added by scripts at run time, so there is no markup to edit: handle them directly.
+  if (!sel && POPUP_REQUEST.test(note)) return removePopups(siteDir);
   if (logoColorRequest(note)) return themeFromLogo(siteDir, note, images, assets);
   if (THEME_REQUEST.test(note)) return aiChangeTheme(siteDir, apiKey, note, images);
   const sourceExcerpt = rawSourceFor(html, sel);
@@ -520,7 +549,7 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
   if (result.errors.length) {
     throw new Error(`The AI's change couldn't be applied safely, so nothing was changed. ${result.errors[0]}`);
   }
-  if (!result.files.size && !result.css) {
+  if (!result.files.size && !result.css && !result.script) {
     return { success: true, changed: false, summary: plan.summary || 'No change was needed.', filesChanged: [], assetsUsed: [] };
   }
 
@@ -576,6 +605,17 @@ export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', im
     fs.appendFileSync(cssPath, `\n/* AI edit ${new Date().toISOString()}: ${note.replace(/\*\//g, '').slice(0, 120)} */\n${result.css}\n`);
     linkEditCss(siteDir);
     filesChanged.push(EDIT_CSS);
+  }
+  if (result.script) {
+    const rel = `assets/js/cloner-ai-${Date.now()}.js`;
+    fs.mkdirSync(path.join(siteDir, 'assets/js'), { recursive: true });
+    fs.writeFileSync(path.join(siteDir, rel), `/* Added by the AI editor: ${note.replace(/\*\//g, '').slice(0, 100)} */\n(function () {\n  function run() {\n${result.script}\n  }\n  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run); else run();\n})();\n`);
+    const pageFull = pageTarget.full;
+    const current = fs.readFileSync(pageFull, 'utf8');
+    const tag = `<script src="${'../'.repeat(pageTarget.rel.split('/').length - 1)}${rel}" data-cloner-ai></script>`;
+    fs.writeFileSync(pageFull, /<\/body>/i.test(current) ? current.replace(/<\/body>/i, `${tag}\n</body>`) : `${current}\n${tag}`);
+    filesChanged.push(rel);
+    if (!filesChanged.includes(pageTarget.rel)) filesChanged.push(pageTarget.rel);
   }
   const phpMirrored = mirrorToPhp(siteDir, originals, result.files);
 
