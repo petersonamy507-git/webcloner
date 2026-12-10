@@ -112,6 +112,9 @@ export default defineConfig({
   publicDir: 'public',
   server: {
     port: 5173,
+    // Clones, workspace data and the API write files constantly while a clone runs. Watching them
+    // reloaded this page mid-clone and wiped the live verification view.
+    watch: { ignored: ['**/cloned/**', '**/workspace/**', '**/backend/**', '**/brand_data/**', '**/brands/**', '**/dist/**', '**/*.log'] },
     proxy: {
       '/api': {
         target: 'http://localhost:8000',

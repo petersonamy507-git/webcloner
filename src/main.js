@@ -2,7 +2,7 @@ import { renderAccountMenu } from './auth.js';
 import { bindDownloadLinks } from './github-status.js';
 import { API } from './api.js';
 import { loadLibrary } from './clone-library.js';
-import { askNotificationPermission, bindPause, failureText, renderHuman, stopHuman, syncPauseButton } from './human-check.js';
+import { askNotificationPermission, bindPause, blockedHelp, failureText, renderHuman, stopHuman, syncPauseButton } from './human-check.js';
 
 renderAccountMenu(document.querySelector('.app-nav-links'));
 
@@ -137,6 +137,7 @@ function hideAll() {
 
 function showError(msg) {
   hideAll();
+  document.querySelectorAll('.blocked-help').forEach((el) => el.remove());
   errorMessage.textContent = msg;
   errorAlert.classList.remove('d-none');
 }
@@ -304,7 +305,13 @@ async function watchJob(id) {
       break;
     }
     if (job.status === 'succeeded') { stopHuman(); showResult(job); break; }
-    if (job.status === 'failed') { stopHuman(); showError(failureText(job)); break; }
+    if (job.status === 'failed') {
+      stopHuman();
+      showError(failureText(job));
+      const help = blockedHelp(job);
+      if (help) errorMessage.insertAdjacentHTML('afterend', help);
+      break;
+    }
     if (job.status === 'cancelled') { stopHuman(); showError('Clone cancelled.'); break; }
     showProgress(job);
     await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -424,6 +431,8 @@ form.addEventListener('submit', async (e) => {
   }
   const sessionField = document.getElementById('sessionCookies');
   const sessionCookies = sessionField?.value.trim() || '';
+  const headerName = document.getElementById('accessHeaderName')?.value.trim() || '';
+  const headerValue = document.getElementById('accessHeaderValue')?.value || '';
   if (!url) {
     showError('Please enter a valid website URL.');
     return;
@@ -436,9 +445,11 @@ form.addEventListener('submit', async (e) => {
     const { job } = await getJson(API.cloneJobs, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url, folderName, mode: cloneMode?.value || 'website', ...(sessionCookies ? { sessionCookies } : {}) }),
+      body: JSON.stringify({ url, folderName, mode: cloneMode?.value || 'website', ...(sessionCookies ? { sessionCookies } : {}), ...(headerName && headerValue ? { accessHeaders: { [headerName]: headerValue } } : {}) }),
     });
     if (sessionField) sessionField.value = ''; // don't keep it on screen
+    const hv = document.getElementById('accessHeaderValue');
+    if (hv) hv.value = '';
     // Ready for the next site straight away; this one keeps running in the background.
     document.getElementById('websiteUrl').value = '';
     document.getElementById('folderName').value = '';
@@ -462,3 +473,31 @@ loadJobs().then((jobs) => {
 
 // Downloads also push the project to GitHub; show that push's progress.
 bindDownloadLinks();
+
+document.addEventListener('click', (event) => {
+  const copy = event.target.closest('[data-copy-letter]');
+  if (!copy) return;
+  const text = copy.closest('.blocked-help')?.querySelector('textarea')?.value || '';
+  navigator.clipboard?.writeText(text).then(() => { copy.textContent = 'Copied'; });
+});
+
+/* Import a saved copy of a site (for sites that do not allow cloning). */
+document.getElementById('importBtn')?.addEventListener('click', async () => {
+  const file = document.getElementById('importFile')?.files?.[0];
+  const msg = document.getElementById('importMsg');
+  const folder = document.getElementById('importFolder')?.value.trim() || '';
+  if (!file) { msg.textContent = 'Choose a .html or .zip file first.'; return; }
+  const body = new FormData();
+  body.append('file', file);
+  body.append('folderName', folder);
+  msg.textContent = 'Importing…';
+  try {
+    const res = await fetch('/api/import-site', { method: 'POST', body });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || `Import failed (${res.status})`);
+    msg.innerHTML = `Imported as <strong>${escapeHtml(data.folder)}</strong>. <a href="/editor.html?folder=${encodeURIComponent(data.folder)}">Open in the editor</a>`;
+    loadLibrary();
+  } catch (err) {
+    msg.textContent = err.message;
+  }
+});

@@ -1,4 +1,4 @@
-import { CODES, hasControl, waitForHuman } from './human-check.mjs';
+import { CODES, classifyBlock, hasControl, vlog, waitForHuman } from './human-check.mjs';
 import fs from 'fs';
 import { rangeProgress, reportProgress } from './progress.mjs';
 import path from 'path';
@@ -295,23 +295,34 @@ async function captureHomepage(page, url, { report, screenshotDir, manualCheck =
         console.warn('popup screenshot skipped:', err.message);
       }
     }
-    if (await isBotCheckPage(page)) {
+    // A challenge screen, or a refusal (403 / 429 / 503) with next to nothing on it.
+    const refused = async () => [403, 429, 503].includes(status)
+      && await page.evaluate(() => (document.body?.innerText || '').trim().length < 700).catch(() => false);
+    if (await isBotCheckPage(page) || await refused()) {
       // Some checks clear by themselves for an ordinary page load: give it a moment.
       await new Promise((resolve) => setTimeout(resolve, 8000));
-      if (await isBotCheckPage(page)) {
-        if (!manualCheck) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { botCheck: true, code: BLOCKED_CODE });
+      const stuck = (await isBotCheckPage(page)) || (await refused());
+      if (stuck) {
+        if (!manualCheck) {
+          const why = status && status !== 200 ? `The website answered HTTP ${status}. ` : '';
+          throw Object.assign(new Error(`${why}${BOT_CHECK_MESSAGE}`), { botCheck: true, code: BLOCKED_CODE });
+        }
         await waitForPerson(page, url);
         // Load the real page again, so the saved HTML is the website and not the check.
         rawHtml = '';
-        await page.goto(url, { waitUntil: 'load', timeout: 45000 }).catch(() => {});
-        if (await isBotCheckPage(page)) throw Object.assign(new Error(BOT_CHECK_MESSAGE), { code: BLOCKED_CODE });
+        const again = await page.goto(url, { waitUntil: 'load', timeout: 45000 }).catch(() => null);
+        // Cloning continues only if the site now actually lets this browser in.
+        const code = again?.status?.() || 0;
+        const empty = await page.evaluate(() => (document.body?.innerText || '').trim().length < 700).catch(() => true);
+        if (await isBotCheckPage(page) || ([403, 429, 503].includes(code) && empty)) {
+          const text = await page.evaluate(() => `${document.title}\n${(document.body?.innerText || '').trim()}`).catch(() => '');
+          const kind = classifyBlock(text, code);
+          vlog('access-still-blocked', { status: code, code: kind });
+          throw Object.assign(new Error(`The check was completed but the site still does not allow access${code ? ` (HTTP ${code})` : ''}, so it was not cloned.`), { code: kind });
+        }
+        vlog('access-granted', { status: code });
         report.restricted = report.restricted.filter((r) => !['captcha', 'forbidden'].includes(r.kind));
       }
-    }
-    // A refused or overloaded answer with next to nothing on it is an error page, not the website.
-    if (!manualCheck && [403, 429, 503].includes(status)
-      && await page.evaluate(() => (document.body?.innerText || '').trim().length < 700).catch(() => false)) {
-      throw Object.assign(new Error(`Authorized access required. Allowlist the cloning server IP. The website answered HTTP ${status}, so it was not cloned.`), { code: BLOCKED_CODE });
     }
     const { html } = await settleAndSnapshot(page, report, rawHtml);
     const finalUrl = normalizeCrawlUrl(page.url()) || url;
@@ -339,7 +350,13 @@ async function waitForPerson(page, url) {
   if (!hasControl()) {
     throw Object.assign(new Error(BOT_CHECK_MESSAGE), { code: BLOCKED_CODE });
   }
-  await waitForHuman(page, { url, stillBlocked: isBotCheckPage });
+  await waitForHuman(page, {
+    url,
+    stillBlocked: async (tab) => {
+      const seen = await tab.evaluate(() => ({ title: document.title, text: (document.body?.innerText || '').trim() }));
+      return seen.text.length < 700 && (BOT_CHECK.test(`${seen.title}\n${seen.text}`) || /access denied|forbidden|blocked|press (&|and) hold/i.test(seen.text));
+    },
+  });
 }
 
 /** Load one sub-page in the browser and snapshot it like the home page. */
@@ -563,6 +580,12 @@ export async function puppeteerClone(url, folderName, options = {}) {
     await tab.setRequestInterception(true);
     tab.on('request', (req) => {
       if (BLOCKED_URL_RE.test(req.url())) { req.abort(); return; }
+      // An access key from the site's owner goes to that site only, never to third parties.
+      if (options.accessHeaders) {
+        let same = false;
+        try { same = new URL(req.url()).origin === pageOrigin; } catch { /* not a URL */ }
+        if (same) { req.continue({ headers: { ...req.headers(), ...options.accessHeaders } }); return; }
+      }
       req.continue();
     });
     attachAssetSaver(tab, outputDir, pageOrigin, saved, stats);

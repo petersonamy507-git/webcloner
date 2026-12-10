@@ -21,7 +21,7 @@ import { restructureToLaravelStack } from './laravel-restructure.mjs';
 import { buildPhpExport } from './php-export.mjs';
 import { aiEditSite, aiInsertSection } from './ai-edit.mjs';
 import { reportProgress } from './progress.mjs';
-import { FAILURE_CODES, hasControl, setControlDir } from './human-check.mjs';
+import { FAILURE_CODES, hasControl, setControlDir, vlog } from './human-check.mjs';
 import { applyHeadSnippets, readHeadSnippets } from './head-snippets.mjs';
 import { saveCloneMeta } from './site-origin.mjs';
 import { editSelectionWithAI, fixSelectionFromOriginal } from './ai-fix-selection.mjs';
@@ -81,7 +81,7 @@ async function handleClone(input) {
   try {
     if (mode !== 'static' && (await canUsePuppeteer())) {
       try {
-        const options = { maxPages, screenshotDir: input.screenshotDir || '', sessionCookies };
+        const options = { maxPages, screenshotDir: input.screenshotDir || '', sessionCookies, accessHeaders: input.accessHeaders || null };
         try {
           result = await puppeteerClone(url, folderName, options);
         } catch (err) {
@@ -89,7 +89,17 @@ async function handleClone(input) {
           const hasScreen = process.platform !== 'linux' || Boolean(process.env.DISPLAY);
           // Without a screen a person uses the live view in the app (needs the job's control folder).
           if (!err.botCheck || !(hasScreen || hasControl()) || process.env.CLONER_MANUAL_CHECK === '0') throw err;
-          result = await puppeteerClone(url, folderName, { ...options, manualCheck: true });
+          // If the browser dies while a person is completing the check, start a fresh one (twice at most).
+          for (let attempt = 1; ; attempt += 1) {
+            try {
+              result = await puppeteerClone(url, folderName, { ...options, manualCheck: true });
+              break;
+            } catch (again) {
+              if (again.code !== 'BROWSER_DISCONNECTED' || attempt >= 3) throw again;
+              vlog('browser-recovery', { attempt, error: again.message });
+              reportProgress(8, 'The browser closed; opening a new one');
+            }
+          }
         }
       } catch (err) {
         if (FAILURE_CODES.has(err.code)) throw err; // a plain download would only save the block page
@@ -399,6 +409,9 @@ const handlers = {
 try {
   const input = await readInput();
   setControlDir(input.controlDir);
+  if (input.verifySeconds) process.env.CHALLENGE_TIMEOUT_SECONDS = String(input.verifySeconds);
+  if (input.confirmSeconds) process.env.CHALLENGE_CONFIRM_TIMEOUT_SECONDS = String(input.confirmSeconds);
+  if (input.extendSeconds) process.env.CHALLENGE_EXTEND_SECONDS = String(input.extendSeconds);
   const handler = handlers[input.action];
   if (!handler) throw new Error(`Unknown action: ${input.action}`);
   const result = await handler(input);

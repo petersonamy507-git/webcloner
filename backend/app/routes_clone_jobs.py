@@ -6,6 +6,7 @@ original site, and a validation scan of the result.
 import asyncio
 import json
 import os
+import re
 import urllib.request
 import shutil
 import time
@@ -25,7 +26,7 @@ from app.db import CloneJob, Project, SessionLocal, SiteSettings, User, get_db, 
 from app.services import github_push
 from app.models import CloneRequest
 from app.routes_versions import safe_record_version
-from app.services.node_worker import run_node_worker
+from app.services.node_worker import TimeBudget, run_node_worker
 
 router = APIRouter()
 
@@ -36,7 +37,11 @@ CLONE_SLOTS = asyncio.Semaphore(CLONE_CONCURRENCY)
 # needs_human: a site showed an "are you human?" check and a person has to complete it.
 # paused: held by the user. Both still occupy a clone slot and count as active.
 ACTIVE = ("queued", "running", "paused", "needs_human")
-CLONE_TIMEOUT_SECONDS = 7200
+CLONE_TIMEOUT_SECONDS = int(os.environ.get("CLONE_TIMEOUT_SECONDS", "7200"))  # working time; paused / waiting time is not counted
+# How long a person has to complete a check once the live view is open (bounded 30 s - 30 min).
+VERIFY_TIMEOUT_SECONDS = max(30, min(1800, int(os.environ.get("CHALLENGE_TIMEOUT_SECONDS", "300"))))
+VERIFY_CONFIRM_SECONDS = max(60, min(3600, int(os.environ.get("CHALLENGE_CONFIRM_TIMEOUT_SECONDS", "600"))))
+VERIFY_EXTEND_SECONDS = max(30, min(1800, int(os.environ.get("CHALLENGE_EXTEND_SECONDS", "300"))))
 CHALLENGE_WEBHOOK_URL = os.environ.get("CHALLENGE_WEBHOOK_URL", "").strip()
 
 # What each failure means for the person reading it.
@@ -45,6 +50,9 @@ FAILURES = {
     "VERIFICATION_TIMEOUT": "The check was not completed in time. Clone again and complete it within the time shown, or use \"Add 5 minutes\".",
     "AUTHORIZATION_REQUIRED": "Permission to clone this site was not confirmed, so the check was not shown. Clone again and confirm you own the site or have the owner's permission.",
     "VERIFICATION_CANCELLED": "The check was cancelled, so nothing was cloned.",
+    "BROWSER_DISCONNECTED": "The cloner's browser closed or the live view lost its connection. Check the server is healthy and start the clone again.",
+    "UNSUPPORTED_BROWSER": "The website refuses this browser outright (not a check a person can complete). Ask the owner to allow this server, or clone from a saved copy (Import).",
+    "ACCESS_DENIED": "The website denies access to this server even after the check. Ask the owner to allowlist this server's IP, use an access key / session they give you, or import an export of the site.",
     "PAUSE_TIMEOUT": "The clone was paused for too long and was stopped. Start it again.",
 }
 MAX_ACTIVE_PER_WORKSPACE = max(1, int(os.environ.get("CLONE_MAX_ACTIVE_PER_WORKSPACE", "8")))
@@ -52,10 +60,12 @@ DEVICES = ("desktop", "tablet", "mobile")
 SHOTS = DEVICES + ("desktop-popup",)  # desktop-popup: the page as it opened, popup still showing
 
 _processes: dict[int, asyncio.subprocess.Process] = {}
+_budgets: dict[int, TimeBudget] = {}
 _cancelled: set[int] = set()
 _tasks: set[asyncio.Task] = set()
 # Session cookies waiting for their job to start. Memory only: never in the database or logs.
 _sessions: dict[int, str] = {}
+_access_headers: dict[int, dict] = {}
 
 
 def job_dir(entity_id: int, job_id: int):
@@ -87,6 +97,23 @@ def read_state(job: CloneJob) -> dict:
         return json.loads((control_dir(job) / "state.json").read_text("utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+_public_ip: dict = {}
+
+
+def server_public_ip() -> str:
+    """The address sites see this server as, for allowlist requests (CLONER_PUBLIC_IP overrides)."""
+    if os.environ.get("CLONER_PUBLIC_IP"):
+        return os.environ["CLONER_PUBLIC_IP"].strip()
+    if "ip" not in _public_ip or time.time() - _public_ip.get("at", 0) > 3600:
+        ip = ""
+        try:
+            ip = urllib.request.urlopen("https://api.ipify.org", timeout=3).read().decode().strip()[:45]
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+        _public_ip.update(ip=ip, at=time.time())
+    return _public_ip["ip"]
 
 
 def notify_human_needed(job_id: int, url: str, reason: str) -> None:
@@ -160,7 +187,7 @@ def job_payload(job: CloneJob) -> dict:
         "stage": job.stage,
         "error": job.error,
         "result": job.result or {},
-        "failure": (job.result or {}).get("failure"),
+        "failure": _failure_view(job),
         "human": _human_view(job),
         "screenshots": {d: f"/api/clone-jobs/{job.id}/screenshot/{d}" for d in (job.screenshots or [])},
         "userEmail": job.user.email if job.user else None,
@@ -168,6 +195,31 @@ def job_payload(job: CloneJob) -> dict:
         "startedAt": iso(job.started_at),
         "finishedAt": iso(job.finished_at),
     }
+
+
+def _failure_view(job: CloneJob) -> dict | None:
+    failure = (job.result or {}).get("failure")
+    if failure and failure.get("code") in ("HUMAN_VERIFICATION_REQUIRED", "VERIFICATION_TIMEOUT", "ACCESS_DENIED", "UNSUPPORTED_BROWSER"):
+        failure = {**failure, "serverIp": server_public_ip() or None}  # looked up now, so older jobs show it too
+    return failure
+
+
+def diagnose(job: CloneJob, state: dict) -> str:
+    """One line saying where the problem is: connection, browser, input, or the website itself."""
+    age = int(time.time() * 1000) - int(state.get("heartbeat") or 0)
+    if job.id not in _processes:
+        return "browser-worker-stopped"
+    if age > 8000:
+        return "browser-not-responding"
+    if state.get("inputFailures", 0) and not state.get("inputs", 0):
+        return "input-not-reaching-browser"
+    if state.get("inputs", 0) and re.search(r"try again|not (a )?human|failed|denied|blocked|unable to verify", state.get("siteMessage", ""), re.I):
+        return "site-rejected-input"
+    if not state.get("authorized"):
+        return "waiting-for-confirmation"
+    if not state.get("ready"):
+        return "waiting-for-live-view"
+    return "ok"
 
 
 def _human_view(job: CloneJob) -> dict | None:
@@ -178,7 +230,12 @@ def _human_view(job: CloneJob) -> dict | None:
     if state.get("state") != "challenge":
         return None
     return {"url": state.get("url"), "reason": state.get("reason"), "deadline": state.get("deadline"),
-            "authorized": bool(state.get("authorized")), "viewport": state.get("viewport"),
+            "authorized": bool(state.get("authorized")), "ready": bool(state.get("ready")), "viewport": state.get("viewport"),
+            "extendSeconds": state.get("extendSeconds"), "confirmDeadline": state.get("confirmDeadline"),
+            # Server clock and worker heartbeat: the page measures the countdown against these, not its own clock.
+            "serverNow": int(time.time() * 1000), "workerAgeMs": int(time.time() * 1000) - int(state.get("heartbeat") or 0),
+            "inputs": state.get("inputs", 0), "inputFailures": state.get("inputFailures", 0), "siteMessage": state.get("siteMessage", ""),
+            "diagnosis": diagnose(job, state),
             "paused": job.status == "paused"}
 
 
@@ -212,11 +269,17 @@ async def run_job(job_id: int) -> None:
             db.commit()
             entity_id, url, folder, mode, user_id = job.entity_id, job.url, job.folder, job.mode, job.user_id
         session_cookies = _sessions.pop(job_id, None)
+        access_headers = _access_headers.pop(job_id, None)
         shots = job_dir(entity_id, job_id) / "screenshots"
         last = {"t": 0.0, "p": -1}
 
         def on_progress(event: dict) -> None:
             state = event.get("state")
+            budget = _budgets.get(job_id)
+            if budget and state == "challenge":
+                budget.hold()
+            elif budget and state == "running":
+                budget.release()
             if state == "challenge":
                 _update(job_id, status="needs_human", stage="Waiting for a person to complete the check")
                 notify_human_needed(job_id, url, str(event.get("reason") or ""))
@@ -239,11 +302,14 @@ async def run_job(job_id: int) -> None:
             target.rename(backup)
 
         try:
+            budget = _budgets[job_id] = TimeBudget(CLONE_TIMEOUT_SECONDS)
             result = await run_node_worker(
-                "clone", on_progress=on_progress, on_start=lambda proc: _processes.__setitem__(job_id, proc),
+                "clone", on_progress=on_progress, budget=budget, log_tag=f"job{job_id}", on_start=lambda proc: _processes.__setitem__(job_id, proc),
                 url=url, folderName=folder, mode=mode, screenshotDir=str(shots),
                 controlDir=str(job_dir(entity_id, job_id) / "control"), timeout=CLONE_TIMEOUT_SECONDS,
+                verifySeconds=VERIFY_TIMEOUT_SECONDS, confirmSeconds=VERIFY_CONFIRM_SECONDS, extendSeconds=VERIFY_EXTEND_SECONDS,
                 **({"sessionCookies": session_cookies} if session_cookies else {}),
+                **({"accessHeaders": access_headers} if access_headers else {}),
             )
         except RuntimeError as e:
             cancelled = job_id in _cancelled
@@ -255,6 +321,7 @@ async def run_job(job_id: int) -> None:
             code = getattr(e, "code", None)
             failure = None if cancelled else {
                 "code": code or "CLONE_FAILED", "message": str(e)[:600], "hint": FAILURES.get(code or ""),
+                "serverIp": server_public_ip() if code in ("HUMAN_VERIFICATION_REQUIRED", "VERIFICATION_TIMEOUT") else None,
                 "at": utcnow().isoformat() + "Z"}
             _update(job_id, status="cancelled" if cancelled else "failed", finished_at=utcnow(),
                     stage="Cancelled" if cancelled else "Failed",
@@ -270,6 +337,7 @@ async def run_job(job_id: int) -> None:
             return
         finally:
             _processes.pop(job_id, None)
+            _budgets.pop(job_id, None)
 
         shutil.rmtree(backup, ignore_errors=True)  # the new copy replaces it
         shutil.rmtree(job_dir(entity_id, job_id) / "control", ignore_errors=True)
@@ -351,11 +419,14 @@ async def start_clone_job(body: CloneRequest, request: Request,
     db.add(job)
     db.flush()
     log_activity(db, principal, "site.clone_started", folder,
-                 {"url": body.url, "mode": body.mode, "job": job.id, "withSession": bool(body.sessionCookies)},
+                 {"url": body.url, "mode": body.mode, "job": job.id, "withSession": bool(body.sessionCookies),
+                  "withAccessKey": bool(body.accessHeaders)},
                  request, entity_id=entity_id)
     db.commit()
     if body.sessionCookies and body.sessionCookies.strip():
         _sessions[job.id] = body.sessionCookies
+    if body.accessHeaders:
+        _access_headers[job.id] = body.accessHeaders
     task = asyncio.create_task(run_job(job.id))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -388,6 +459,7 @@ def cancel_clone_job(job_id: int, request: Request,
     if job.status == "queued":
         job.status, job.stage, job.finished_at = "cancelled", "Cancelled", utcnow()
         _sessions.pop(job.id, None)
+        _access_headers.pop(job.id, None)
     elif job.status in ("running", "paused", "needs_human"):
         proc = _processes.get(job.id)
         if not proc:
@@ -426,10 +498,11 @@ class AuthorizeBody(BaseModel):
 
 
 class HumanInput(BaseModel):
-    type: Literal["click", "move", "scroll", "type", "key", "extend"]
+    type: Literal["click", "hold", "move", "scroll", "type", "key", "extend"]
     x: float = 0
     y: float = 0
     dy: float = 0
+    ms: float = Field(default=0, ge=0, le=15000)
     text: Optional[str] = Field(default=None, max_length=200)
     key: Optional[str] = Field(default=None, max_length=20)
 
@@ -449,6 +522,27 @@ def authorize_verification(job_id: int, body: AuthorizeBody, request: Request,
                  request, entity_id=job.entity_id)
     db.commit()
     return {"success": True}
+
+
+@router.post("/api/clone-jobs/{job_id}/ready")
+def live_ready(job_id: int, principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The live view has loaded in the person's browser: only now does the check's countdown start."""
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    if job.status not in ("needs_human", "paused") or not (control_dir(job) / "authorized").is_file():
+        raise HTTPException(409, "This clone is not waiting for a check.")
+    (control_dir(job) / "ready").write_text(utcnow().isoformat(), "utf-8")
+    return {"success": True}
+
+
+@router.get("/api/clone-jobs/{job_id}/events")
+def verification_events(job_id: int, principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The detailed verification log for this job (owner / admin only)."""
+    job = load_job(db, principal, job_id)
+    _owned(job, principal)
+    path = control_dir(job) / "events.log"
+    lines = path.read_text("utf-8", errors="replace").splitlines()[-300:] if path.is_file() else []
+    return {"success": True, "events": [json.loads(x) for x in lines if x.startswith("{")]}
 
 
 @router.get("/api/clone-jobs/{job_id}/live")
@@ -491,6 +585,8 @@ def pause_clone_job(job_id: int, request: Request, principal: Principal = Depend
     if job.status not in ("running", "needs_human") or job.id not in _processes:
         raise HTTPException(409, "Only a clone that is running can be paused.")
     (control_dir(job) / "pause").write_text("1", "utf-8")
+    if job.id in _budgets:
+        _budgets[job.id].hold()
     job.status, job.stage = "paused", "Paused"
     log_activity(db, principal, "site.clone_paused", job.folder, {"job": job.id}, request, entity_id=job.entity_id)
     db.commit()
@@ -506,6 +602,8 @@ def resume_clone_job(job_id: int, request: Request, principal: Principal = Depen
         raise HTTPException(409, "This clone is not paused.")
     (control_dir(job) / "pause").unlink(missing_ok=True)
     waiting = read_state(job).get("state") == "challenge"
+    if not waiting and job.id in _budgets:
+        _budgets[job.id].release()
     job.status, job.stage = ("needs_human", "Waiting for a person to complete the check") if waiting else ("running", "Resuming")
     log_activity(db, principal, "site.clone_resumed", job.folder, {"job": job.id}, request, entity_id=job.entity_id)
     db.commit()

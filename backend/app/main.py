@@ -38,6 +38,7 @@ from app.routes_admin import router as admin_router
 from app.routes_assets import router as assets_router
 from app.routes_versions import router as versions_router, safe_record_version
 from app.routes_clone_jobs import folder_conflict, register_clone, router as clone_jobs_router
+from app.routes_import import router as import_router
 from app.routes_ai_edit import router as ai_edit_router
 from app.routes_asset_check import missing_message, repair_folder, router as asset_check_router
 from app.routes_auth import router as auth_router
@@ -70,6 +71,7 @@ app.include_router(ai_edit_router)
 app.include_router(asset_check_router)
 app.include_router(versions_router)
 app.include_router(clone_jobs_router)
+app.include_router(import_router)
 
 
 @app.on_event("startup")

@@ -1,3 +1,4 @@
+import re
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -11,6 +12,22 @@ class CloneRequest(BaseModel):
     # Cookies from the user's own signed-in browser, for pages behind a login.
     # Used for this clone only; never stored or logged.
     sessionCookies: Optional[str] = Field(default=None, max_length=20000, repr=False)
+    # A header the site owner gave for this server (an access key), sent only to that site.
+    accessHeaders: Optional[dict[str, str]] = Field(default=None, repr=False)
+
+    @field_validator("accessHeaders")
+    @classmethod
+    def validate_headers(cls, value):
+        if not value:
+            return None
+        if len(value) > 3:
+            raise ValueError("At most 3 access headers.")
+        for name, val in value.items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,39}", name) or name.lower() in ("host", "cookie", "content-length", "connection", "transfer-encoding"):
+                raise ValueError("Invalid access header name.")
+            if len(val) > 500 or re.search(r"[\r\n]", val):
+                raise ValueError("Invalid access header value.")
+        return value
 
     @field_validator("url")
     @classmethod

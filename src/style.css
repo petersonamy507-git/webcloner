@@ -728,3 +728,12 @@ body {
 .human-tools { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
 .human-tools input { flex: 1 1 14rem; }
 .human-hint { margin-top: 0.4rem; font-size: 0.78rem; opacity: 0.75; }
+
+.human-conn { display: inline-flex; align-items: center; font-size: 0.8rem; font-weight: 600; }
+.human-conn .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; margin-right: 0.35rem; background: #94a3b8; }
+.human-conn .dot.ok { background: #22c55e; }
+.human-conn .dot.bad { background: #ef4444; animation: humanPulse 1s infinite; }
+@keyframes humanPulse { 50% { opacity: 0.35; } }
+.human-diag { margin-top: 0.4rem; font-size: 0.82rem; font-weight: 600; color: #b45309; }
+.human-diag:empty { display: none; }
+.human-frame:focus { outline: 2px solid #2563eb; }
