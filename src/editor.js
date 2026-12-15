@@ -299,6 +299,16 @@ async function loadPages() {
 }
 
 function loadPreview(page) {
+  // Reloading the same page (after an AI edit, say) must not throw the user back to the top.
+  let keep = null;
+  try {
+    const win = previewFrame.contentWindow;
+    if (page === currentPage && win && (win.scrollY || win.scrollX)) keep = { x: win.scrollX, y: win.scrollY };
+  } catch { /* frame not readable */ }
+  if (keep) {
+    const apply = () => { try { previewFrame.contentWindow.scrollTo({ left: keep.x, top: keep.y, behavior: 'instant' }); } catch { /* gone */ } };
+    previewFrame.addEventListener('load', () => { apply(); setTimeout(apply, 150); }, { once: true });
+  }
   currentPage = page;
   bridgeReady = false;
   const bust = `v=${Date.now()}`;
