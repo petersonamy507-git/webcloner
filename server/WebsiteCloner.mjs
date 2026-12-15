@@ -224,7 +224,8 @@ export class WebsiteCloner {
     // Lazy-load: copy data-src → src so images show without JS
     $('img[data-src]').each((_, el) => {
       const dataSrc = $(el).attr('data-src');
-      if (dataSrc && !$(el).attr('src')) $(el).attr('src', dataSrc);
+      const cur = $(el).attr('src') || '';
+      if (dataSrc && (!cur || /(^|[\/_.-])(loading|loader|spinner|placeholder|blank|transparent|lazy|spacer|pixel|1x1)[^\/]*\.(gif|svg|png|jpe?g|webp)(\?|$)/i.test(cur))) $(el).attr('src', dataSrc);
     });
     $('img[data-lazy-src]').each((_, el) => {
       const v = $(el).attr('data-lazy-src');

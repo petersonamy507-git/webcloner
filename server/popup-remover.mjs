@@ -12,7 +12,7 @@ export const POPUP_REQUEST = /\b(remove|hide|close|disable|delete|get rid of|tur
 
 const SCRIPT_PATH = 'assets/js/cloner-no-popup.js';
 
-const SCRIPT = `/* Added by the AI editor: closes popups, modals and overlays. Delete this file and its <script> tag to bring them back. */
+export const SCRIPT = `/* Added by the AI editor: closes popups, modals and overlays. Delete this file and its <script> tag to bring them back. */
 (function () {
   var NAMED = /(^|[\\s_-])(pop-?up|popup|modal|lightbox|overlay|newsletter|subscribe|interstitial|exit-?intent|optin|fancybox|mfp|klaviyo|pum|elementor-popup|sp_message|age-?gate|promo-?bar)/i;
   var KNOWN = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],.modal.show,.modal.in,.modal-backdrop,.popup-overlay,.pum-overlay,.fancybox-container,.mfp-wrap,.mfp-bg,.elementor-popup-modal,.lightbox,.swal2-container,.ReactModalPortal,[id^=popup],[class*=exit-intent],[class*=newsletter-popup]';
@@ -47,11 +47,14 @@ const SCRIPT = `/* Added by the AI editor: closes popups, modals and overlays. D
   function sweep() {
     var found = false;
     document.querySelectorAll(KNOWN).forEach(function (el) { if (!isShell(el)) { close(el); found = true; } });
-    document.querySelectorAll('body *').forEach(function (el) {
-      if (el.hasAttribute('data-popup-removed')) return;
+    // Only fixed boxes can be popups, and those have no offsetParent: a cheap test that skips almost every element.
+    var all = document.body ? document.body.getElementsByTagName('*') : [];
+    for (var i = 0; i < all.length && i < 6000; i++) {
+      var el = all[i];
+      if (el.offsetParent !== null || el.hasAttribute('data-popup-removed')) continue;
       var s = getComputedStyle(el);
       if ((s.position === 'fixed' || s.position === 'sticky') && popupLike(el)) { close(el); found = true; }
-    });
+    }
     if (found) {
       // Pages lock scrolling while a popup is open: give it back.
       [document.documentElement, document.body].forEach(function (n) {
@@ -62,10 +65,23 @@ const SCRIPT = `/* Added by the AI editor: closes popups, modals and overlays. D
     }
   }
   var timer;
-  function later() { clearTimeout(timer); timer = setTimeout(sweep, 120); }
+  var runs = 0;
+  var observer;
+  function run() {
+    // Closing a popup changes the page, which must not trigger another sweep: look away while sweeping.
+    if (observer) observer.disconnect();
+    try { sweep(); } catch (e) { /* never break the page */ }
+    runs++;
+    if (observer && runs < 40) observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  // Only new elements matter (a popup being added). Animations change classes and styles all the time,
+  // and reacting to every one of those froze busy pages.
+  function later() { clearTimeout(timer); timer = setTimeout(run, 600); }
   function start() {
-    sweep();
-    new MutationObserver(later).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    run();
+    observer = new MutationObserver(later);
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    [1500, 4000, 9000].forEach(function (ms) { setTimeout(run, ms); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();

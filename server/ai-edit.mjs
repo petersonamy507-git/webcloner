@@ -513,7 +513,11 @@ export async function aiEditSite(siteDir, opts) {
 
   const files = new Set(done);
   const updated = [];
+  const skipped = [];
+  const started = Date.now();
   for (const file of pages) {
+    // Keep the wait reasonable: pages not reached in time are named so the user can repeat the request there.
+    if (Date.now() - started > 100000) { skipped.push(file); continue; }
     try {
       const r = await aiEditPage(siteDir, {
         ...opts, page: file, images: [],
@@ -529,7 +533,7 @@ export async function aiEditSite(siteDir, opts) {
   return {
     ...first,
     changed: true,
-    summary: `${first.summary || 'Done.'} Also updated ${updated.join(', ')}.`,
+    summary: `${first.summary || 'Done.'} Also updated ${updated.join(', ')}.${skipped.length ? ` Not reached (open them and ask again): ${skipped.join(', ')}.` : ''}`,
     filesChanged: [...files],
     assetsUsed: first.assetsUsed || [],
   };

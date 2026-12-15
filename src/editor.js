@@ -88,6 +88,8 @@ let bridgeReady = false;
 // Saving that copy would erase the change, so saving is paused until the fresh page has loaded.
 let serverEditsRunning = 0;
 let serverEditLocked = false;
+let serverEditPage = '';
+const pageLocked = (page) => serverEditLocked && page === serverEditPage;
 let serverEditTimers = [];
 let bridgeInjecting = false;
 let isRestoring = false;
@@ -324,6 +326,8 @@ async function beginServerEdit() {
   while (autosaving) await new Promise((r) => setTimeout(r, 80));
   serverEditsRunning++;
   serverEditLocked = true;
+  serverEditPage = currentPage;
+  setSaveState('paused');
 }
 
 function endServerEdit() {
@@ -331,11 +335,11 @@ function endServerEdit() {
   if (serverEditsRunning) return;
   // The preview normally reloads right after; unlock once the fresh page is ready.
   serverEditTimers.push(setTimeout(unlockServerEdit, 2000));
-  serverEditTimers.push(setTimeout(() => { serverEditLocked = false; }, 30000));
+  serverEditTimers.push(setTimeout(() => { if (!serverEditsRunning && serverEditLocked) { serverEditLocked = false; setSaveState('saved'); } }, 30000));
 }
 
 function unlockServerEdit() {
-  if (serverEditLocked && !serverEditsRunning && bridgeReady) serverEditLocked = false;
+  if (serverEditLocked && !serverEditsRunning && bridgeReady) { serverEditLocked = false; setSaveState('saved'); }
 }
 
 async function injectBridge() {
@@ -1066,6 +1070,8 @@ function setSaveState(state, detail = '') {
   el.title = detail;
   el.innerHTML = state === 'saving'
     ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Saving…'
+    : state === 'paused'
+      ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>AI is applying a change…'
     : state === 'pending'
       ? '<i class="bi bi-pencil me-1"></i>Unsaved changes'
       : state === 'error'
@@ -1074,7 +1080,7 @@ function setSaveState(state, detail = '') {
 }
 
 function scheduleAutosave(delay = AUTOSAVE_DELAY) {
-  if (isRestoring || siteReadOnly || serverEditLocked) return;
+  if (isRestoring || siteReadOnly || pageLocked(currentPage)) return;
   setSaveState('pending');
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(runAutosave, delay);
@@ -1082,7 +1088,7 @@ function scheduleAutosave(delay = AUTOSAVE_DELAY) {
 
 async function runAutosave() {
   autosaveTimer = null;
-  if (serverEditLocked) return;
+  if (pageLocked(currentPage)) return;
   if (!bridgeReady) { scheduleAutosave(); return; }
   if (autosaving) { autosaveAgain = true; return; }
   autosaving = true;
@@ -1127,7 +1133,7 @@ function getFrameHtml() {
 }
 
 async function savePage(page, html) {
-  if (serverEditLocked) throw new Error('An AI change is being applied. Try again in a moment.');
+  if (pageLocked(page)) throw new Error('An AI change is being applied to this page. Try again in a moment.');
   const res = await fetch(API.save, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

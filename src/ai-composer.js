@@ -376,6 +376,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
     setStatus('Designing the new section to match the site… (up to a minute if an image is created)');
     try {
       const res = await fetch(API.aiEdit, {
+        signal: AbortSignal.timeout(240000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -397,7 +398,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
       reloadPreview();
       showSaveToast('New section added.');
     } catch (err) {
-      setStatus(err.message, 'error');
+      setStatus(err?.name === 'TimeoutError' ? 'This is taking too long. The change may still finish: reload the page in a minute.' : err.message, 'error');
     } finally {
       busy = false;
       sendBtn.disabled = false;
@@ -448,6 +449,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
       : 'Editing the site… (up to a minute if a new image is created)');
     try {
       const res = await fetch(API.aiEdit, {
+        signal: AbortSignal.timeout(240000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -477,7 +479,7 @@ export function initAiComposer({ folder, previewFrame, getSelected, getPage, rel
         showSaveToast('AI edit saved.');
       }
     } catch (err) {
-      setStatus(err.message, 'error');
+      setStatus(err?.name === 'TimeoutError' ? 'This is taking too long. The change may still finish: reload the page in a minute.' : err.message, 'error');
     } finally {
       busy = false;
       sendBtn.disabled = false;

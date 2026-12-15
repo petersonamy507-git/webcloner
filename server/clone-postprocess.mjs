@@ -224,7 +224,8 @@ function finalizeLazyImages(html) {
     const $el = $(el);
     const lazySrc = $el.attr('data-src') || $el.attr('data-lazy-src') || $el.attr('data-original');
     const current = $el.attr('src') || '';
-    if (lazySrc && (!current || current.startsWith('data:image'))) {
+    // A spinner or blank picture in src is only a stand-in for data-src: swap it, or it stays forever.
+    if (lazySrc && (!current || current.startsWith('data:image') || /(^|[\/_.-])(loading|loader|spinner|placeholder|blank|transparent|lazy|spacer|pixel|1x1)[^\/]*\.(gif|svg|png|jpe?g|webp)(\?|$)/i.test(current))) {
       $el.attr('src', lazySrc);
     }
     $el.removeClass('myLazy lazy');

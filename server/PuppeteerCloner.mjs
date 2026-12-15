@@ -1,3 +1,4 @@
+import { unlazyHtml } from './unlazy.mjs';
 import { CODES, classifyBlock, hasControl, vlog, waitForHuman } from './human-check.mjs';
 import fs from 'fs';
 import { rangeProgress, reportProgress } from './progress.mjs';
@@ -80,23 +81,39 @@ function formatSize(bytes) {
   return (bytes / 1048576).toFixed(1) + ' MB';
 }
 
-async function quickScroll(page) {
-  await page.evaluate(async () => {
-    await new Promise((resolve) => {
-      let total = 0;
-      const step = Math.max(document.body.scrollHeight / 10, 400);
-      const timer = setInterval(() => {
-        window.scrollBy(0, step);
-        total += step;
-        if (total >= document.body.scrollHeight) {
-          clearInterval(timer);
-          window.scrollTo(0, 0);
-          resolve();
-        }
-      }, 100);
-      setTimeout(() => { clearInterval(timer); resolve(); }, 4000);
-    });
-  });
+/**
+ * Load the whole page before anything is captured: wait for the first requests to finish, walk down
+ * the page a screen at a time (the page may grow as lazy sections arrive), then wait for fonts and
+ * requests again and return to the top. Capped so an endless-scroll page can't hold the clone forever.
+ */
+async function quickScroll(page, { fast = false } = {}) {
+  const idle = (ms) => page.waitForNetworkIdle({ idleTime: 500, timeout: ms }).catch(() => {});
+  await idle(fast ? 3000 : 6000);
+  await page.evaluate(async (budgetMs, pauseMs) => {
+    const started = Date.now();
+    const height = () => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
+    let y = 0;
+    let lastHeight = 0;
+    let stable = 0;
+    while (Date.now() - started < budgetMs) {
+      window.scrollTo(0, y);
+      await new Promise((r) => setTimeout(r, pauseMs));
+      const now = height();
+      const bottom = y + window.innerHeight >= now - 2;
+      if (bottom) {
+        stable = now === lastHeight ? stable + 1 : 0;
+        if (stable >= 2) break;
+        await new Promise((r) => setTimeout(r, pauseMs));
+      } else {
+        stable = 0;
+        y += Math.max(300, Math.floor(window.innerHeight * 0.8));
+      }
+      lastHeight = now;
+    }
+    window.scrollTo(0, 0);
+  }, fast ? 8000 : 25000, fast ? 120 : 250).catch(() => {});
+  await idle(fast ? 3000 : 8000);
+  await page.evaluate(() => (document.fonts?.ready || Promise.resolve()).then(() => true)).catch(() => {});
 }
 
 function attachAssetSaver(page, outputDir, pageOrigin, saved, stats) {
@@ -207,7 +224,7 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
   // City / store / order-type pickers: choose, don't close, or the content never loads.
   await completeChoosers(page, report, fast ? { appearWithin: 800 } : {});
   await dismissOverlays(page, report);
-  await quickScroll(page);
+  await quickScroll(page, { fast });
   await new Promise((r) => setTimeout(r, 600));
   await dismissOverlays(page, report, { rounds: 2 }); // scroll- and timer-triggered popups
   // Image optimizer URLs (Next.js /_next/image, /api/images/…?url=…&w=…) are often refused
@@ -257,6 +274,8 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
     const settled = await snapshotHtml(page, { keepDismissed: true }).catch(() => rendered);
     html = freezeRenderedPage(settled);
   }
+  // Put the real pictures where lazy-loading placeholders (spinners) are.
+  html = unlazyHtml(html).html;
   return { html, rendered };
 }
 
