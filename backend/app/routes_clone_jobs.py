@@ -66,6 +66,7 @@ _tasks: set[asyncio.Task] = set()
 # Session cookies waiting for their job to start. Memory only: never in the database or logs.
 _sessions: dict[int, str] = {}
 _access_headers: dict[int, dict] = {}
+_builds: dict[int, dict] = {}  # AI website builder requests waiting for their job to start
 
 
 def job_dir(entity_id: int, job_id: int):
@@ -303,7 +304,15 @@ async def run_job(job_id: int) -> None:
 
         try:
             budget = _budgets[job_id] = TimeBudget(CLONE_TIMEOUT_SECONDS)
+            build = _builds.pop(job_id, None) if mode == "ai-build" else None
             result = await run_node_worker(
+                "ai-build-site", on_progress=on_progress, budget=budget, log_tag=f"job{job_id}",
+                on_start=lambda proc: _processes.__setitem__(job_id, proc),
+                folder=folder, prompt=(build or {}).get("prompt", ""), pages=(build or {}).get("pages", "site"),
+                designLink=(build or {}).get("designLink", ""), designImage=(build or {}).get("designImage", ""),
+                figmaToken=(build or {}).get("figmaToken", ""),
+                timeout=900,
+            ) if mode == "ai-build" else await run_node_worker(
                 "clone", on_progress=on_progress, budget=budget, log_tag=f"job{job_id}", on_start=lambda proc: _processes.__setitem__(job_id, proc),
                 url=url, folderName=folder, mode=mode, screenshotDir=str(shots),
                 controlDir=str(job_dir(entity_id, job_id) / "control"), timeout=CLONE_TIMEOUT_SECONDS,
@@ -342,33 +351,35 @@ async def run_job(job_id: int) -> None:
         shutil.rmtree(backup, ignore_errors=True)  # the new copy replaces it
         shutil.rmtree(job_dir(entity_id, job_id) / "control", ignore_errors=True)
         final_folder = sanitize_folder(result.get("folder") or folder) or folder
-        _update(job_id, progress=97, stage="Fixing broken images")
-        try:
-            from app.routes_asset_check import repair_folder
-            repaired = await repair_folder(final_folder, url)
-            ai_filled, ai_error = 0, ""
-            if repaired.get("missing"):
-                # Broken on the original too: put a related AI image in each empty slot.
-                _update(job_id, progress=97, stage="Creating images for the missing ones")
-                try:
-                    filled = await run_node_worker("fill-missing-images", folder=final_folder)
-                    ai_filled, ai_error = filled.get("filled", 0), filled.get("error") or ""
-                    recovered = repaired.get("recovered")
-                    repaired = await repair_folder(final_folder, url)  # recount what is still empty
-                    repaired["recovered"] = recovered
-                except RuntimeError as e:
-                    ai_error = str(e)
-                    print(f"AI image fill skipped for {final_folder}: {e}")
-            assets = {k: repaired.get(k) for k in ("recovered", "missing", "stylesheetMissing", "pages")}
-            assets.update(aiFilled=ai_filled, aiError=ai_error[:300])
-        except Exception as e:  # noqa: BLE001 — a failed check must not fail the clone
-            assets = {"error": str(e)[:300]}
-        _update(job_id, progress=98, stage="Checking the cloned site")
-        try:
-            validation = _validation_summary(await run_node_worker(
-                "ai-audit", folder=final_folder, mode="audit", categories=["all"], useAI=False))
-        except RuntimeError as e:
-            validation = {"summary": f"Validation skipped: {e}", "total": None}
+        assets, validation = {}, {}
+        if mode != "ai-build":  # a site the AI just wrote has nothing to download again or to compare with
+            _update(job_id, progress=97, stage="Fixing broken images")
+            try:
+                from app.routes_asset_check import repair_folder
+                repaired = await repair_folder(final_folder, url)
+                ai_filled, ai_error = 0, ""
+                if repaired.get("missing"):
+                    # Broken on the original too: put a related AI image in each empty slot.
+                    _update(job_id, progress=97, stage="Creating images for the missing ones")
+                    try:
+                        filled = await run_node_worker("fill-missing-images", folder=final_folder)
+                        ai_filled, ai_error = filled.get("filled", 0), filled.get("error") or ""
+                        recovered = repaired.get("recovered")
+                        repaired = await repair_folder(final_folder, url)  # recount what is still empty
+                        repaired["recovered"] = recovered
+                    except RuntimeError as e:
+                        ai_error = str(e)
+                        print(f"AI image fill skipped for {final_folder}: {e}")
+                assets = {k: repaired.get(k) for k in ("recovered", "missing", "stylesheetMissing", "pages")}
+                assets.update(aiFilled=ai_filled, aiError=ai_error[:300])
+            except Exception as e:  # noqa: BLE001 — a failed check must not fail the clone
+                assets = {"error": str(e)[:300]}
+            _update(job_id, progress=98, stage="Checking the cloned site")
+            try:
+                validation = _validation_summary(await run_node_worker(
+                    "ai-audit", folder=final_folder, mode="audit", categories=["all"], useAI=False))
+            except RuntimeError as e:
+                validation = {"summary": f"Validation skipped: {e}", "total": None}
 
         with SessionLocal() as db:
             user = db.get(User, user_id) if user_id else None
@@ -380,7 +391,7 @@ async def run_job(job_id: int) -> None:
             job.screenshots = [d for d in SHOTS if (shots / f"{d}.jpg").is_file()]
             job.result = {k: result.get(k) for k in (
                 "url", "folder", "pagesCloned", "filesDownloaded", "totalSize", "previewUrl", "downloadUrl", "fallback",
-                "access")}
+                "access", "imageNote")}
             job.result["validation"] = validation
             job.result["assets"] = assets
             db.commit()
@@ -460,6 +471,7 @@ def cancel_clone_job(job_id: int, request: Request,
         job.status, job.stage, job.finished_at = "cancelled", "Cancelled", utcnow()
         _sessions.pop(job.id, None)
         _access_headers.pop(job.id, None)
+        _builds.pop(job.id, None)
     elif job.status in ("running", "paused", "needs_human"):
         proc = _processes.get(job.id)
         if not proc:
@@ -608,3 +620,51 @@ def resume_clone_job(job_id: int, request: Request, principal: Principal = Depen
     log_activity(db, principal, "site.clone_resumed", job.folder, {"job": job.id}, request, entity_id=job.entity_id)
     db.commit()
     return {"success": True}
+
+
+class BuildSiteRequest(BaseModel):
+    prompt: str = Field(default="", max_length=2000)
+    folderName: Optional[str] = Field(default=None, max_length=60)
+    pages: Literal["landing", "site"] = "site"
+    # A design to follow: a Figma link, a link to a picture of a design, or an uploaded picture (data URL).
+    designUrl: Optional[str] = Field(default=None, max_length=1000)
+    designImage: Optional[str] = Field(default=None, max_length=9_000_000, repr=False)
+    # Used for this build only; never stored or logged.
+    figmaToken: Optional[str] = Field(default=None, max_length=300, repr=False)
+
+
+@router.post("/api/ai-build-jobs")
+async def start_ai_build(body: BuildSiteRequest, request: Request,
+                         principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """AI Website Builder: write a new multi-page site from a description, as a background job."""
+    entity_id = require_entity(principal)
+    design_url = (body.designUrl or "").strip()
+    if design_url and not design_url.lower().startswith("https://"):
+        raise HTTPException(422, "The design link must start with https://")
+    if not (design_url or body.designImage) and len(body.prompt.strip()) < 15:
+        raise HTTPException(422, "Describe the website in a sentence or two, or add a design link or image.")
+    folder = sanitize_folder(body.folderName or "") or f"ai_site_{int(time.time())}"
+    conflict = folder_conflict(db, entity_id, folder, principal)
+    if conflict:
+        raise HTTPException(409, conflict)
+    active = db.execute(
+        select(func.count(CloneJob.id)).where(CloneJob.entity_id == entity_id, CloneJob.status.in_(ACTIVE))
+    ).scalar_one()
+    if active >= MAX_ACTIVE_PER_WORKSPACE:
+        raise HTTPException(429, f"Your workspace already has {active} jobs running. Wait for one to finish.")
+    label = body.prompt.strip()[:120] or ("design " + (design_url[:100] or "image"))
+    job = CloneJob(entity_id=entity_id, user_id=principal.user.id, url=f"AI website: {label}"[:1000],
+                   folder=folder, mode="ai-build", status="queued", stage="Waiting to start", progress=0)
+    db.add(job)
+    db.flush()
+    log_activity(db, principal, "site.ai_build_started", folder,
+                 {"job": job.id, "pages": body.pages, "prompt": body.prompt[:300],
+                  "design": "figma" if "figma.com" in design_url.lower() else ("link" if design_url else ("image" if body.designImage else None))},
+                 request, entity_id=entity_id)
+    db.commit()
+    _builds[job.id] = {"prompt": body.prompt.strip(), "pages": body.pages, "designLink": design_url,
+                       "designImage": body.designImage or "", "figmaToken": body.figmaToken or ""}
+    task = asyncio.create_task(run_job(job.id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return {"success": True, "job": job_payload(job)}

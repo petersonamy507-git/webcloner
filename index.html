@@ -42,6 +42,50 @@
           <div class="col-lg-8">
             <div class="card shadow-lg border-0 clone-card">
               <div class="card-body p-4 p-md-5">
+                <div class="mode-tabs" role="tablist" aria-label="What do you want to do">
+                  <button type="button" class="mode-tab active" data-mode="clone" role="tab" aria-selected="true"><i class="bi bi-copy me-2"></i>Clone a website</button>
+                  <button type="button" class="mode-tab" data-mode="build" role="tab" aria-selected="false"><i class="bi bi-stars me-2"></i>AI Website Builder</button>
+                </div>
+
+                <form id="buildForm" class="d-none">
+                  <div class="mb-3">
+                    <label for="buildPrompt" class="form-label fw-semibold">Describe the website you want</label>
+                    <textarea id="buildPrompt" class="form-control" rows="5" maxlength="2000"
+                      placeholder="Example: A modern dental clinic in Dubai that offers teeth whitening, implants and braces for families. Friendly, trustworthy, with a booking form."></textarea>
+                    <div class="form-text">Include what the business does, who it is for, and the style you like. Write in any language.</div>
+                  </div>
+                  <div class="mb-3 design-box">
+                    <label for="buildDesignUrl" class="form-label fw-semibold">Follow a design (optional)</label>
+                    <input type="url" class="form-control" id="buildDesignUrl" placeholder="Figma link, e.g. https://www.figma.com/design/…  (or a link to a design image)" maxlength="1000" autocomplete="off" />
+                    <div class="d-flex gap-2 flex-wrap mt-2 align-items-center">
+                      <input type="file" id="buildDesignFile" class="form-control form-control-sm" style="max-width:20rem" accept="image/png,image/jpeg,image/webp" />
+                      <span class="form-text m-0">or upload a PNG / JPG of the design (up to 6 MB)</span>
+                    </div>
+                    <details class="mt-2">
+                      <summary class="small">Figma access token (only if the server has none)</summary>
+                      <input type="password" class="form-control form-control-sm mt-1" id="buildFigmaToken" placeholder="Personal access token (read access); used for this build only" maxlength="300" autocomplete="off" />
+                    </details>
+                    <div class="form-text">The website is built to look like the design: same sections, layout, colours, fonts and texts. Your description above is then optional and can say what to change.</div>
+                  </div>
+                  <div class="row g-3 mb-4">
+                    <div class="col-md-6">
+                      <label for="buildFolder" class="form-label fw-semibold">Folder Name (optional)</label>
+                      <input type="text" class="form-control" id="buildFolder" placeholder="my-new-site" maxlength="60" />
+                    </div>
+                    <div class="col-md-6">
+                      <label for="buildPages" class="form-label fw-semibold">Size</label>
+                      <select id="buildPages" class="form-select">
+                        <option value="site" selected>Full website — Home, About, Services, Contact</option>
+                        <option value="landing">Landing page — one page</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-lg w-100" id="buildBtn">
+                    <i class="bi bi-stars me-2"></i>Build with AI
+                  </button>
+                  <div class="form-text mt-2">Takes about a minute or two. You can then edit everything in the editor, including with AI.</div>
+                </form>
+
                 <form id="cloneForm">
                   <div class="mb-3">
                     <label for="websiteUrl" class="form-label fw-semibold">

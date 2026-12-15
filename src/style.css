@@ -737,3 +737,8 @@ body {
 .human-diag { margin-top: 0.4rem; font-size: 0.82rem; font-weight: 600; color: #b45309; }
 .human-diag:empty { display: none; }
 .human-frame:focus { outline: 2px solid #2563eb; }
+
+.mode-tabs { display: flex; gap: 0.4rem; padding: 0.3rem; background: #eef2f7; border-radius: 0.8rem; margin-bottom: 1.5rem; }
+.mode-tab { flex: 1; border: 0; background: transparent; padding: 0.7rem 1rem; border-radius: 0.6rem; font-weight: 600; color: #475569; cursor: pointer; transition: background .15s, color .15s; }
+.mode-tab:hover { color: #1e293b; }
+.mode-tab.active { background: #fff; color: #1d4ed8; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12); }

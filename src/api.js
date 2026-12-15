@@ -2,6 +2,7 @@
 export const API = {
   clone: '/api/clone',
   cloneJobs: '/api/clone-jobs',
+  aiBuild: '/api/ai-build-jobs',
   cloneJob: (id) => `/api/clone-jobs/${id}`,
   cancelCloneJob: (id) => `/api/clone-jobs/${id}/cancel`,
   clones: '/api/clones',

@@ -32,7 +32,7 @@ function describe(url) {
   return match ? match[1] : '';
 }
 
-export function initProjectHistory({ folder, onSnapshot, flushPendingEdits }) {
+export function initProjectHistory({ folder, onSnapshot, flushPendingEdits, beginServerEdit, endServerEdit }) {
   let lastSnapshotAt = 0;
   let lastLabel = '';
   let flushing = false;
@@ -84,7 +84,14 @@ export function initProjectHistory({ folder, onSnapshot, flushPendingEdits }) {
         }
       }
     }
-    return realFetch(input, init);
+    if (!(describe(url) && describe(url) !== 'page edit')) return realFetch(input, init);
+    // Pause saving the preview while the server rewrites files, so the old copy can't overwrite the change.
+    try { await beginServerEdit?.(); } catch { /* keep going */ }
+    try {
+      return await realFetch(input, init);
+    } finally {
+      endServerEdit?.();
+    }
   };
 
   return {

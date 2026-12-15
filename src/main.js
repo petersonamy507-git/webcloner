@@ -501,3 +501,63 @@ document.getElementById('importBtn')?.addEventListener('click', async () => {
     msg.textContent = err.message;
   }
 });
+
+/* AI Website Builder: describe a site, get a complete one. Runs as a background job like a clone. */
+const buildForm = document.getElementById('buildForm');
+const cloneFormEl = document.getElementById('cloneForm');
+const importBoxEl = document.getElementById('importBox');
+document.querySelectorAll('.mode-tab').forEach((tab) => tab.addEventListener('click', () => {
+  const build = tab.dataset.mode === 'build';
+  document.querySelectorAll('.mode-tab').forEach((t) => {
+    t.classList.toggle('active', t === tab);
+    t.setAttribute('aria-selected', t === tab ? 'true' : 'false');
+  });
+  buildForm.classList.toggle('d-none', !build);
+  cloneFormEl.classList.toggle('d-none', build);
+  importBoxEl?.classList.toggle('d-none', build);
+}));
+
+buildForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  hideAll();
+  const btn = document.getElementById('buildBtn');
+  const prompt = document.getElementById('buildPrompt').value.trim();
+  const folderName = document.getElementById('buildFolder').value.trim();
+  const designUrl = document.getElementById('buildDesignUrl').value.trim();
+  const designFile = document.getElementById('buildDesignFile').files?.[0];
+  const figmaToken = document.getElementById('buildFigmaToken').value.trim();
+  if (!designUrl && !designFile && prompt.length < 15) { showError('Describe the website in a sentence or two, or add a design link or image.'); return; }
+  if (designFile && designFile.size > 6 * 1024 * 1024) { showError('The design image is too large (limit 6 MB).'); return; }
+  askNotificationPermission();
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Starting...';
+  showProgress({ status: 'queued', progress: 0, stage: 'Starting', url: '' });
+  try {
+    const designImage = designFile ? await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read the design image.'));
+      reader.readAsDataURL(designFile);
+    }) : '';
+    const { job } = await getJson(API.aiBuild, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt, folderName, pages: document.getElementById('buildPages').value,
+        ...(designUrl ? { designUrl } : {}), ...(designImage ? { designImage } : {}), ...(figmaToken ? { figmaToken } : {}),
+      }),
+    });
+    document.getElementById('buildFigmaToken').value = ''; // don't keep it on screen
+    document.getElementById('buildDesignUrl').value = '';
+    document.getElementById('buildDesignFile').value = '';
+    document.getElementById('buildPrompt').value = '';
+    document.getElementById('buildFolder').value = '';
+    loadJobs();
+    watchJob(job.id);
+  } catch (err) {
+    showError(err.message === 'Failed to fetch' ? 'Could not connect to the server. Make sure the backend is running and try again.' : err.message);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-stars me-2"></i>Build with AI';
+  }
+});

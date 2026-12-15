@@ -33,6 +33,7 @@ import { recrawlCompareSite } from './recrawl-compare.mjs';
 import { generateLogos } from './logo-creator.mjs';
 import { trimLogos } from './logo-trim.mjs';
 import { fillMissingImages } from './fill-missing-images.mjs';
+import { buildSiteWithAI } from './ai-site-builder.mjs';
 import { generateInvoiceBands } from './invoice-brand.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -396,6 +397,9 @@ const handlers = {
   'recrawl-compare': handleRecrawlCompare,
   'ai-edit-selection': handleAiEditSelection,
   'ai-edit': handleAiEdit,
+  'ai-build-site': (input) => buildSiteWithAI({
+    folder: (input.folder || '').replace(/[^a-zA-Z0-9_-]/g, ''), prompt: input.prompt || '', pages: input.pages || 'site',
+    designLink: input.designLink || '', designImage: input.designImage || '', figmaToken: input.figmaToken || '' }),
   'php-restructure': handlePhpRestructure,
   'laravel-restructure': handleLaravelRestructure,
   'php-export': handlePhpExport,

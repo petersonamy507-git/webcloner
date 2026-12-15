@@ -84,6 +84,11 @@ let activeLibId = 'bootstrap';
 let customLibraries = {};
 let moveMode = false;
 let bridgeReady = false;
+// While a server-side action (AI edit, theme...) rewrites files, the preview holds an OLD copy of the page.
+// Saving that copy would erase the change, so saving is paused until the fresh page has loaded.
+let serverEditsRunning = 0;
+let serverEditLocked = false;
+let serverEditTimers = [];
 let bridgeInjecting = false;
 let isRestoring = false;
 let styleUndoCaptured = false;
@@ -101,6 +106,8 @@ const projectHistory = initProjectHistory({
   folder,
   onSnapshot: (step) => pushHistoryStep({ kind: 'project', ...step }),
   flushPendingEdits,
+  beginServerEdit: () => beginServerEdit(),
+  endServerEdit: () => endServerEdit(),
 });
 
 /**
@@ -299,6 +306,28 @@ function loadPreview(page) {
   viewSiteBtn.href = `/cloned/${folder}/${page}`;
 }
 
+async function beginServerEdit() {
+  serverEditTimers.forEach(clearTimeout);
+  serverEditTimers = [];
+  // Whatever is waiting to be saved goes to disk first, so the server edits the latest page.
+  if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; try { await runAutosave(); } catch { /* retried below */ } }
+  while (autosaving) await new Promise((r) => setTimeout(r, 80));
+  serverEditsRunning++;
+  serverEditLocked = true;
+}
+
+function endServerEdit() {
+  serverEditsRunning = Math.max(0, serverEditsRunning - 1);
+  if (serverEditsRunning) return;
+  // The preview normally reloads right after; unlock once the fresh page is ready.
+  serverEditTimers.push(setTimeout(unlockServerEdit, 2000));
+  serverEditTimers.push(setTimeout(() => { serverEditLocked = false; }, 30000));
+}
+
+function unlockServerEdit() {
+  if (serverEditLocked && !serverEditsRunning && bridgeReady) serverEditLocked = false;
+}
+
 async function injectBridge() {
   const doc = previewFrame.contentDocument;
   const win = previewFrame.contentWindow;
@@ -308,6 +337,7 @@ async function injectBridge() {
     win.postMessage({ type: 'CLONER_REASSIGN' }, '*');
     if (moveMode) win.postMessage({ type: 'CLONER_SET_MOVE_MODE', enabled: true }, '*');
     bridgeReady = true;
+    unlockServerEdit();
     return true;
   }
 
@@ -1034,7 +1064,7 @@ function setSaveState(state, detail = '') {
 }
 
 function scheduleAutosave(delay = AUTOSAVE_DELAY) {
-  if (isRestoring || siteReadOnly) return;
+  if (isRestoring || siteReadOnly || serverEditLocked) return;
   setSaveState('pending');
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(runAutosave, delay);
@@ -1042,6 +1072,7 @@ function scheduleAutosave(delay = AUTOSAVE_DELAY) {
 
 async function runAutosave() {
   autosaveTimer = null;
+  if (serverEditLocked) return;
   if (!bridgeReady) { scheduleAutosave(); return; }
   if (autosaving) { autosaveAgain = true; return; }
   autosaving = true;
@@ -1086,6 +1117,7 @@ function getFrameHtml() {
 }
 
 async function savePage(page, html) {
+  if (serverEditLocked) throw new Error('An AI change is being applied. Try again in a moment.');
   const res = await fetch(API.save, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1467,6 +1499,7 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('message', async (e) => {
   if (e.data?.type === 'CLONER_READY') {
     bridgeReady = true;
+    unlockServerEdit();
     updateUndoButtons();
   }
   if (e.data?.type === 'CLONER_UNDO_KEY') {
