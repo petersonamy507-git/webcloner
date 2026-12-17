@@ -59,6 +59,11 @@ async function canUsePuppeteer() {
   }
 }
 
+const timed = async (label, fn) => {
+  const t = Date.now();
+  try { return await fn(); } finally { if (process.env.CLONER_TIMING) console.warn(`[time] ${label} ${((Date.now() - t) / 1000).toFixed(1)}s`); }
+};
+
 async function handleClone(input) {
   const url = (input.url || '').trim();
   if (!url) throw new Error('URL is required.');
@@ -127,9 +132,9 @@ async function handleClone(input) {
   reportProgress(85, 'Repairing assets and fidelity');
   try {
     saveCloneMeta(outDir, { sourceUrl: normalizedUrl, clonedAt: new Date().toISOString() });
-    await repairCorruptedAssets(outDir, siteOrigin);
-    repairCloneAssets(outDir, siteOrigin);
-    await repairUiFidelity(outDir, siteOrigin);
+    await timed('repairCorrupted', () => repairCorruptedAssets(outDir, siteOrigin));
+    await timed('repairCloneAssets', async () => repairCloneAssets(outDir, siteOrigin));
+    await timed('repairUiFidelity', () => repairUiFidelity(outDir, siteOrigin));
   } catch { /* non-fatal */ }
 
   // The clone's own pages stay exactly as captured, so the preview matches the live site.
@@ -143,14 +148,14 @@ async function handleClone(input) {
     console.warn('Lead form hookup skipped:', err.message);
   }
   try {
-    await repairMissingLocalFiles(outDir, siteOrigin);
+    await timed('repairMissing', () => repairMissingLocalFiles(outDir, siteOrigin));
   } catch (err) {
     console.warn('Missing asset repair skipped:', err.message);
   }
 
   let invoice = null;
   try {
-    invoice = await generateInvoiceBands(outDir);
+    invoice = await timed('invoiceBands', () => generateInvoiceBands(outDir));
   } catch (err) {
     // The clone itself is fine without them; they can be made from the editor.
     console.warn('Invoice bands skipped:', err.message);

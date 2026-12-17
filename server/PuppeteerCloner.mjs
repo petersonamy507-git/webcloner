@@ -88,7 +88,7 @@ function formatSize(bytes) {
  */
 async function quickScroll(page, { fast = false } = {}) {
   const idle = (ms) => page.waitForNetworkIdle({ idleTime: 500, timeout: ms }).catch(() => {});
-  await idle(fast ? 3000 : 6000);
+  await idle(fast ? 1000 : 2000);
   await page.evaluate(async (budgetMs, pauseMs) => {
     const started = Date.now();
     const height = () => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
@@ -106,13 +106,13 @@ async function quickScroll(page, { fast = false } = {}) {
         await new Promise((r) => setTimeout(r, pauseMs));
       } else {
         stable = 0;
-        y += Math.max(300, Math.floor(window.innerHeight * 0.8));
+        y += Math.max(300, Math.floor(window.innerHeight * 0.9));
       }
       lastHeight = now;
     }
     window.scrollTo(0, 0);
-  }, fast ? 8000 : 25000, fast ? 120 : 250).catch(() => {});
-  await idle(fast ? 3000 : 8000);
+  }, fast ? 8000 : 25000, fast ? 100 : 160).catch(() => {});
+  await idle(fast ? 1200 : 2500);
   await page.evaluate(() => (document.fonts?.ready || Promise.resolve()).then(() => true)).catch(() => {});
 }
 
@@ -222,9 +222,14 @@ function freezeRenderedPage(html) {
  */
 async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
   // City / store / order-type pickers: choose, don't close, or the content never loads.
+  const T = (l, t0) => { if (process.env.CLONER_TIMING) console.warn(`[time] ${l} ${((Date.now() - t0) / 1000).toFixed(1)}s`); };
+  let t0 = Date.now();
   await completeChoosers(page, report, fast ? { appearWithin: 800 } : {});
+  T('choosers', t0); t0 = Date.now();
   await dismissOverlays(page, report);
+  T('dismiss1', t0); t0 = Date.now();
   await quickScroll(page, { fast });
+  T('scroll', t0); t0 = Date.now();
   await new Promise((r) => setTimeout(r, 600));
   await dismissOverlays(page, report, { rounds: 2 }); // scroll- and timer-triggered popups
   // Image optimizer URLs (Next.js /_next/image, /api/images/…?url=…&w=…) are often refused
@@ -256,8 +261,11 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
       img.loading = 'eager';
     });
   }).catch(() => {});
+  T('dismiss2+unwrap', t0); t0 = Date.now();
   await waitForContentSettled(page, { timeout: fast ? 7000 : 12000 });
+  T('contentSettled', t0); t0 = Date.now();
   await page.waitForFunction(() => [...document.images].every((img) => img.complete), { timeout: fast ? 8000 : 15000 }).catch(() => {});
+  T('imagesComplete', t0); t0 = Date.now();
   await page.evaluate(() => {
     document.querySelectorAll('img[data-cloner-lazy]').forEach((img) => {
       img.removeAttribute('data-cloner-lazy');
