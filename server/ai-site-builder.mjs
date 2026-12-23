@@ -250,10 +250,48 @@ Rules:
 - The design shows ${reference.images.length} frame${reference.images.length === 1 ? '' : 's'}. Build a page per distinct page shown (the first is "index"); if only one page is shown, build only that page. Every nav link must lead to a page you build or to an anchor on the same page.`;
 }
 
-async function askDesign(apiKey, description, reference) {
-  const content = [{ type: 'text', text: designPrompt(description, reference) },
+
+function freeformPrompt(description, mode) {
+  return `You are an award-winning web designer and front-end developer. Design and build a UNIQUE, real, responsive website for the request below. The request is the brief: follow it exactly.
+
+USER REQUEST (highest priority, do exactly what it says):
+${description}
+
+Return JSON only:
+{
+  "brand": { "name": "..." },
+  "fonts": ["Google font names used"],
+  "css": "ONE stylesheet for every page",
+  "pages": [ { "slug": "index", "title": "Home", "description": "meta description", "html": "everything inside <body>: header, main, footer" } ],
+  "images": [ { "prompt": "detailed description of the photo or illustration, no text in it", "size": "1536x1024" | "1024x1024" | "1024x1536" } ]
+}
+
+Follow the request:
+- Every page, section, feature, product, price, text, colour, style, mood and language the user names MUST be in the result, in the order they gave. Do not drop or replace anything they asked for. If they give a name, phone, email, address or exact wording, use it exactly.
+- ${mode === 'landing' ? 'Build ONE page: slug "index" only.' : 'Build the pages the user asked for. If they did not name pages, build the pages this kind of site really needs (usually 3 to 5, the first is "index"). Every page has the same header and footer.'}
+- Do NOT use a generic template. Choose a layout, section order, visual style and typography that fit THIS business and the mood asked for (for example: editorial and spacious for a law firm, bold and dark for a gym, warm and soft for a bakery, minimal for a studio). Different requests must look clearly different: vary the hero style (split, full-bleed image, centred, left text over colour), grid shapes, card styles, section backgrounds, shapes and spacing.
+- Write rich, specific, believable copy for this business in the user's language: no lorem ipsum, no "your company here". Invent plausible details only where the user gave none; no real brand names, no fake awards.
+- Keep the code compact: one shared stylesheet (no repeated rules), short class names, no HTML comments, 6 to 9 sections per page.
+- Real design quality: a clear visual hierarchy, a deliberate colour palette with strong contrast, generous spacing, consistent buttons and cards, hover states, a sticky or clean header, a complete footer.
+- Responsive: it must work on desktop, tablet and phone (media queries, flexible grids, stacked columns, a nav that fits on small screens without JavaScript, for example wrapping links).
+- Use CSS variables for colours and fonts. Font stacks put the chosen font first, then a safe fallback.
+- Pictures: write {{image:1}}, {{image:2}}… as the src of <img> (and url({{image:1}}) in CSS for backgrounds). Describe each in "images" (at most 6, each a distinct subject that matches where it is used). Logos and icons: draw them as small inline <svg> (plain shapes and paths), never as images or emoji.
+- Links: to other pages use the page slug only ("about", "contact", "index"). Anchors (#id), mailto: and tel: are fine. No other external URLs, no @import, no external fonts or scripts in the code.
+- Never use <script>, inline event handlers, iframes, objects or embeds. Contact or lead forms: action="/leads/" method="post" with named inputs (name, email, phone, message).
+- Every nav link must lead to a page you build or to an anchor on the same page.`;
+}
+
+async function askDesign(apiKey, description, reference, mode) {
+  const freeform = !reference.images.length;
+  const content = [{ type: 'text', text: freeform ? freeformPrompt(description, mode) : designPrompt(description, reference) },
     ...reference.images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl, detail: 'high' } }))];
-  const data = await openAiChat(apiKey, { messages: [{ role: 'user', content }], maxTokens: 28000, json: true });
+  // The AI call is the slow part: creep the bar forward so it never looks stuck.
+  let pct = 20;
+  const tick = setInterval(() => { pct = Math.min(pct + 1, 34); reportProgress(pct, freeform ? 'Designing the website' : 'Studying the design'); }, 4000);
+  let data;
+  try {
+    data = await openAiChat(apiKey, { messages: [{ role: 'user', content }], maxTokens: 16000, json: true, temperature: freeform ? 0.9 : undefined, reasoningEffort: 'low' });
+  } finally { clearInterval(tick); }
   try { return JSON.parse(data.choices?.[0]?.message?.content || '{}'); } catch { throw new Error('The AI returned an unreadable result. Try again.'); }
 }
 
@@ -299,9 +337,9 @@ function cleanHtml(raw, pages, pathFor) {
   return $('#__root').html();
 }
 
-async function buildFromDesign({ apiKey, description, reference, folder, siteDir }) {
-  reportProgress(20, 'Studying the design');
-  const plan = await askDesign(apiKey, description, reference);
+async function buildFromDesign({ apiKey, description, reference, folder, siteDir, mode }) {
+  reportProgress(20, reference.images.length ? 'Studying the design' : 'Designing the website');
+  const plan = await askDesign(apiKey, description, reference, mode);
   const seen = new Set();
   const pages = (Array.isArray(plan.pages) ? plan.pages : []).slice(0, 6)
     .map((p, i) => ({ ...p, slug: i === 0 ? 'index' : slugOf(p.slug, `page-${i + 1}`), title: text(p.title, 40) || (i === 0 ? 'Home' : `Page ${i + 1}`) }))
@@ -376,6 +414,22 @@ export async function buildSiteWithAI({ folder, prompt, pages: mode = 'site', de
       filesDownloaded: built.pages.length + 1 + built.imageCount, totalSize: '', previewUrl: `/cloned/${folder}/index.html`,
       downloadUrl: `/api/download?folder=${encodeURIComponent(folder)}`, imageNote: built.imageNote,
     };
+  }
+
+  try {
+    const built = await buildFromDesign({ apiKey, description, reference: { images: [], notes: '' }, folder, siteDir, mode });
+    try { attachLeadPhpToSite(siteDir); } catch { /* the form still posts to /leads/ in the preview */ }
+    reportProgress(95, 'Website ready');
+    return {
+      success: true, url: 'AI website builder', folder, title: built.brand, pagesCloned: built.pages.length,
+      filesDownloaded: built.pages.length + 1 + built.imageCount, totalSize: '', previewUrl: `/cloned/${folder}/index.html`,
+      downloadUrl: `/api/download?folder=${encodeURIComponent(folder)}`, imageNote: built.imageNote,
+    };
+  } catch (err) {
+    // Fall back to the fixed layout so the user still gets a site; start from a clean folder.
+    if (/OPENAI_API_KEY|API key|quota|billing/i.test(err.message || '')) throw err;
+    console.error(`[builder] custom design failed, using the standard layout: ${err.message}`);
+    fs.rmSync(siteDir, { recursive: true, force: true });
   }
 
   reportProgress(8, 'Planning the website');

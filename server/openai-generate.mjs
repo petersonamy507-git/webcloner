@@ -21,15 +21,15 @@ export const OPENAI_TIMEOUT_MS = 240000;
 
 const isReasoningModel = (model) => /^(gpt-[5-9]|o\d)/i.test(model);
 
-export function openAiChatBody({ messages, maxTokens = 4000, json = false, model = OPENAI_CHAT_MODEL }) {
+export function openAiChatBody({ messages, maxTokens = 4000, json = false, model = OPENAI_CHAT_MODEL, temperature, reasoningEffort = OPENAI_REASONING_EFFORT }) {
   const body = { model, messages };
   if (isReasoningModel(model)) {
     // Reasoning models reject a custom temperature, and hidden reasoning tokens
     // count against max_completion_tokens, so leave room for them.
-    body.reasoning_effort = OPENAI_REASONING_EFFORT;
-    body.max_completion_tokens = maxTokens + (/^(low|minimal|none)$/.test(OPENAI_REASONING_EFFORT) ? 4000 : 20000);
+    body.reasoning_effort = reasoningEffort;
+    body.max_completion_tokens = maxTokens + (/^(low|minimal|none)$/.test(reasoningEffort) ? 4000 : 20000);
   } else {
-    body.temperature = 0.2;
+    body.temperature = temperature ?? 0.2;
     body.max_completion_tokens = maxTokens;
   }
   if (json) body.response_format = { type: 'json_object' };
