@@ -551,6 +551,13 @@ export async function editSelectionWithAI(siteDir, {
   const pagePath = path.join(siteDir, page);
   if (!fs.existsSync(pagePath)) throw new Error(`Page not found: ${page}`);
 
+  // The editor's copy of the element is from when it was selected. Earlier AI edits may have changed
+  // it since, so work from what is on disk now; otherwise this edit would put the old version back.
+  try {
+    const current = extractSectionHtml(fs.readFileSync(pagePath, 'utf8'), selection);
+    if (current) selection = { ...selection, outerHTML: stripEditorAttrs(current) };
+  } catch { /* keep the editor's copy */ }
+
   let assetPath = '';
   if (mediaBase64) {
     assetPath = saveMediaFile(siteDir, mediaBase64, mediaExt || (selection.type === 'video' ? 'mp4' : 'png'));

@@ -1,3 +1,4 @@
+import { unlazyHtml } from './unlazy.mjs';
 import { CODES, classifyBlock, hasControl, vlog, waitForHuman } from './human-check.mjs';
 import fs from 'fs';
 import { rangeProgress, reportProgress } from './progress.mjs';
@@ -80,23 +81,39 @@ function formatSize(bytes) {
   return (bytes / 1048576).toFixed(1) + ' MB';
 }
 
-async function quickScroll(page) {
-  await page.evaluate(async () => {
-    await new Promise((resolve) => {
-      let total = 0;
-      const step = Math.max(document.body.scrollHeight / 10, 400);
-      const timer = setInterval(() => {
-        window.scrollBy(0, step);
-        total += step;
-        if (total >= document.body.scrollHeight) {
-          clearInterval(timer);
-          window.scrollTo(0, 0);
-          resolve();
-        }
-      }, 100);
-      setTimeout(() => { clearInterval(timer); resolve(); }, 4000);
-    });
-  });
+/**
+ * Load the whole page before anything is captured: wait for the first requests to finish, walk down
+ * the page a screen at a time (the page may grow as lazy sections arrive), then wait for fonts and
+ * requests again and return to the top. Capped so an endless-scroll page can't hold the clone forever.
+ */
+async function quickScroll(page, { fast = false } = {}) {
+  const idle = (ms) => page.waitForNetworkIdle({ idleTime: 500, timeout: ms }).catch(() => {});
+  await idle(fast ? 1000 : 2000);
+  await page.evaluate(async (budgetMs, pauseMs) => {
+    const started = Date.now();
+    const height = () => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0);
+    let y = 0;
+    let lastHeight = 0;
+    let stable = 0;
+    while (Date.now() - started < budgetMs) {
+      window.scrollTo(0, y);
+      await new Promise((r) => setTimeout(r, pauseMs));
+      const now = height();
+      const bottom = y + window.innerHeight >= now - 2;
+      if (bottom) {
+        stable = now === lastHeight ? stable + 1 : 0;
+        if (stable >= 2) break;
+        await new Promise((r) => setTimeout(r, pauseMs));
+      } else {
+        stable = 0;
+        y += Math.max(300, Math.floor(window.innerHeight * 0.9));
+      }
+      lastHeight = now;
+    }
+    window.scrollTo(0, 0);
+  }, fast ? 8000 : 25000, fast ? 100 : 160).catch(() => {});
+  await idle(fast ? 1200 : 2500);
+  await page.evaluate(() => (document.fonts?.ready || Promise.resolve()).then(() => true)).catch(() => {});
 }
 
 function attachAssetSaver(page, outputDir, pageOrigin, saved, stats) {
@@ -169,11 +186,14 @@ function preferSourceHtml(raw, rendered) {
 }
 
 const FRAMEWORK_SCRIPT_SRC = /\/_next\/|\/_nuxt\/|\/_app\/immutable\/|\/webpack-runtime-[^"']*\.js|\/page-data\//i;
-const FRAMEWORK_INLINE = /self\.__next_f|__NEXT_DATA__|window\.__NUXT__|__nuxt_|___gatsby|__remixContext|__sveltekit/;
+const FRAMEWORK_INLINE = /self\.__next_f|__NEXT_DATA__|window\.__NUXT__|__nuxt_|___gatsby|__remixContext|__sveltekit|\$_TSR|__TSR_/;
+// TanStack Start / React server-rendered pages: the markup is complete, and hydrating it again
+// throws away any edit made to it (React error #418) or shows the router's 404 page.
+const TSR_MARK = /data-tsr-stream-part|\$_TSR|__TSR_/;
 
 /** A page whose content a client framework (Next.js, Nuxt, Gatsby, SvelteKit, Remix) draws in the browser. */
 function isClientFramework(html) {
-  return /<script\b[^>]*\bsrc=["'][^"']*(\/_next\/|\/_nuxt\/|\/_app\/immutable\/)/i.test(html) || FRAMEWORK_INLINE.test(html);
+  return /<script\b[^>]*\bsrc=["'][^"']*(\/_next\/|\/_nuxt\/|\/_app\/immutable\/)/i.test(html) || FRAMEWORK_INLINE.test(html) || TSR_MARK.test(html);
 }
 
 /**
@@ -182,6 +202,14 @@ function isClientFramework(html) {
  * redraw its loading skeletons over the real content. Styles and other scripts stay.
  */
 function freezeRenderedPage(html) {
+  if (TSR_MARK.test(html)) {
+    // The app bundle is a plain module script, so it can't be told apart by its path.
+    html = html
+      .replace(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*["'][^>]*>\s*<\/script>/gi, '')
+      .replace(/<script\b[^>]*\bsrc=["'][^"']*["'][^>]*\btype=["']module["'][^>]*>\s*<\/script>/gi, '')
+      .replace(/<link\b[^>]*\brel=["']modulepreload["'][^>]*>/gi, '')
+      .replace(/<script\b[^>]*data-tsr-stream-part[^>]*>[\s\S]*?<\/script>/gi, '');
+  }
   return html
     .replace(/<script\b[^>]*\bsrc=["'][^"']*["'][^>]*>\s*<\/script>/gi, (tag) => (FRAMEWORK_SCRIPT_SRC.test(tag) ? '' : tag))
     .replace(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi, (tag, body) => (FRAMEWORK_INLINE.test(body) ? '' : tag))
@@ -205,9 +233,14 @@ function freezeRenderedPage(html) {
  */
 async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
   // City / store / order-type pickers: choose, don't close, or the content never loads.
+  const T = (l, t0) => { if (process.env.CLONER_TIMING) console.warn(`[time] ${l} ${((Date.now() - t0) / 1000).toFixed(1)}s`); };
+  let t0 = Date.now();
   await completeChoosers(page, report, fast ? { appearWithin: 800 } : {});
+  T('choosers', t0); t0 = Date.now();
   await dismissOverlays(page, report);
-  await quickScroll(page);
+  T('dismiss1', t0); t0 = Date.now();
+  await quickScroll(page, { fast });
+  T('scroll', t0); t0 = Date.now();
   await new Promise((r) => setTimeout(r, 600));
   await dismissOverlays(page, report, { rounds: 2 }); // scroll- and timer-triggered popups
   // Image optimizer URLs (Next.js /_next/image, /api/images/…?url=…&w=…) are often refused
@@ -239,8 +272,11 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
       img.loading = 'eager';
     });
   }).catch(() => {});
+  T('dismiss2+unwrap', t0); t0 = Date.now();
   await waitForContentSettled(page, { timeout: fast ? 7000 : 12000 });
+  T('contentSettled', t0); t0 = Date.now();
   await page.waitForFunction(() => [...document.images].every((img) => img.complete), { timeout: fast ? 8000 : 15000 }).catch(() => {});
+  T('imagesComplete', t0); t0 = Date.now();
   await page.evaluate(() => {
     document.querySelectorAll('img[data-cloner-lazy]').forEach((img) => {
       img.removeAttribute('data-cloner-lazy');
@@ -257,6 +293,8 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
     const settled = await snapshotHtml(page, { keepDismissed: true }).catch(() => rendered);
     html = freezeRenderedPage(settled);
   }
+  // Put the real pictures where lazy-loading placeholders (spinners) are.
+  html = unlazyHtml(html).html;
   return { html, rendered };
 }
 

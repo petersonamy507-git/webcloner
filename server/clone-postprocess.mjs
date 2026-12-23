@@ -205,7 +205,7 @@ async function downloadAsset(absoluteUrl, pageOrigin) {
     const res = await fetchWithRetry(fetchUrl, {
       headers: { 'User-Agent': USER_AGENT, Accept: '*/*', Referer: `${pageOrigin}/` },
       redirect: 'follow',
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(30000),
     }, 1);
     if (!res.ok) return null;
     const contentType = res.headers.get('content-type')?.split(';')[0]?.trim() || '';
@@ -224,7 +224,8 @@ function finalizeLazyImages(html) {
     const $el = $(el);
     const lazySrc = $el.attr('data-src') || $el.attr('data-lazy-src') || $el.attr('data-original');
     const current = $el.attr('src') || '';
-    if (lazySrc && (!current || current.startsWith('data:image'))) {
+    // A spinner or blank picture in src is only a stand-in for data-src: swap it, or it stays forever.
+    if (lazySrc && (!current || current.startsWith('data:image') || /(^|[\/_.-])(loading|loader|spinner|placeholder|blank|transparent|lazy|spacer|pixel|1x1)[^\/]*\.(gif|svg|png|jpe?g|webp)(\?|$)/i.test(current))) {
       $el.attr('src', lazySrc);
     }
     $el.removeClass('myLazy lazy');
@@ -686,7 +687,7 @@ export async function postProcessClone({ outputDir, pageUrl, html, preSaved = ne
   };
 }
 
-const ASSET_CONCURRENCY = 10;
+const ASSET_CONCURRENCY = 16;
 
 function queueFromHtml(html, pageUrl, queueFromPage, extractFromCss) {
   const $ = cheerio.load(html, { decodeEntities: false });
@@ -861,40 +862,49 @@ export async function postProcessAllPages({ outputDir, pages, preSaved = new Map
     extractFromCss(fs.readFileSync(cssFile, 'utf8'), rel);
   }
 
-  while (pending.size > 0 && totalSize < MAX_TOTAL_SIZE) {
-    const batch = [...pending.entries()].slice(0, ASSET_CONCURRENCY);
-    for (const [key] of batch) pending.delete(key);
+  // A pool, not lock-step batches: one slow file no longer holds up the others.
+  const runOne = async (localPath, absolute) => {
+    if (downloaded.has(absolute)) return;
+    const result = await downloadAsset(absolute, pageOrigin);
+    if (!result) { downloaded.set(absolute, null); return; }
 
-    await Promise.all(batch.map(async ([localPath, absolute]) => {
-      if (downloaded.has(absolute)) return;
-      const result = await downloadAsset(absolute, pageOrigin);
-      if (!result) { downloaded.set(absolute, null); return; }
+    let finalPath = localPath;
+    if (!path.extname(finalPath) && MIME_EXT[result.contentType]) {
+      finalPath += MIME_EXT[result.contentType];
+    }
 
-      let finalPath = localPath;
-      if (!path.extname(finalPath) && MIME_EXT[result.contentType]) {
-        finalPath += MIME_EXT[result.contentType];
+    const fullPath = path.join(outputDir, finalPath);
+    if (fs.existsSync(fullPath)) {
+      const existing = fs.readFileSync(fullPath);
+      if (!isHtmlPayload(existing) && isHtmlPayload(result.buf, result.contentType)) return;
+    }
+
+    if (result.contentType.includes('css') || finalPath.endsWith('.css')) {
+      const css = result.buf.toString('utf8');
+      extractFromCss(css, finalPath);
+      safeWriteFile(fullPath, css);
+    } else {
+      safeWriteFile(fullPath, result.buf);
+    }
+
+    downloaded.set(absolute, finalPath);
+    downloaded.set(canonicalAssetKey(absolute), finalPath);
+    totalSize += result.buf.length;
+    filesCount++;
+  };
+  await new Promise((resolve) => {
+    let active = 0;
+    const pump = () => {
+      while (active < ASSET_CONCURRENCY && pending.size > 0 && totalSize < MAX_TOTAL_SIZE) {
+        const [key, abs] = pending.entries().next().value;
+        pending.delete(key);
+        active++;
+        runOne(key, abs).catch(() => {}).finally(() => { active--; pump(); });
       }
-
-      const fullPath = path.join(outputDir, finalPath);
-      if (fs.existsSync(fullPath)) {
-        const existing = fs.readFileSync(fullPath);
-        if (!isHtmlPayload(existing) && isHtmlPayload(result.buf, result.contentType)) return;
-      }
-
-      if (result.contentType.includes('css') || finalPath.endsWith('.css')) {
-        const css = result.buf.toString('utf8');
-        extractFromCss(css, finalPath);
-        safeWriteFile(fullPath, css);
-      } else {
-        safeWriteFile(fullPath, result.buf);
-      }
-
-      downloaded.set(absolute, finalPath);
-      downloaded.set(canonicalAssetKey(absolute), finalPath);
-      totalSize += result.buf.length;
-      filesCount++;
-    }));
-  }
+      if (active === 0) resolve();
+    };
+    pump();
+  });
 
   cleanupNestedPageAssets(outputDir, pages);
   rewriteCloneCssFiles(outputDir, pageOrigin, downloaded);
@@ -1048,16 +1058,20 @@ async function healMissingLocalAssets(outputDir, pageUrl, html, downloaded) {
   let bytes = 0;
 
   const pageOrigin = new URL(pageUrl).origin;
-  for (const [localPath, absolute] of missing) {
-    const result = await downloadAsset(absolute, pageOrigin);
-    if (!result) continue;
-    const fullPath = path.join(outputDir, localPath);
-    safeWriteFile(fullPath, result.buf);
-    downloaded.set(absolute, localPath);
-    downloaded.set(canonicalAssetKey(absolute), localPath);
-    count++;
-    bytes += result.buf.length;
-  }
+  const queue = [...missing];
+  await Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => {
+    while (queue.length) {
+      const [localPath, absolute] = queue.shift();
+      const result = await downloadAsset(absolute, pageOrigin);
+      if (!result) continue;
+      const fullPath = path.join(outputDir, localPath);
+      safeWriteFile(fullPath, result.buf);
+      downloaded.set(absolute, localPath);
+      downloaded.set(canonicalAssetKey(absolute), localPath);
+      count++;
+      bytes += result.buf.length;
+    }
+  }));
 
   return { count, bytes, html: count ? $.html() : null };
 }

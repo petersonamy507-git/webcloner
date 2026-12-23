@@ -493,7 +493,53 @@ async function themeFromLogo(siteDir, note, images, assets) {
   };
 }
 
-export async function aiEditSite(siteDir, { page = 'index.html', prompt = '', images = [], selection = null, assets = [] }) {
+/** Changes that belong on every page of the site, not just the one that is open. */
+const SITE_WIDE = /\b(everywhere|all pages|every page|whole (web)?site|entire (web)?site|site-?wide|across the (web)?site|throughout)\b|\b(website|site|company|brand|business|shop|store) name\b|\b(footer|phone( number)?|email( address)?|copyright|opening hours|office address)\b/i;
+
+/**
+ * Edits the open page, then repeats the request on the other pages when it is a site-wide one
+ * (a new business name, phone number, footer...). Without this only the open page changed.
+ */
+export async function aiEditSite(siteDir, opts) {
+  const first = await aiEditPage(siteDir, opts);
+  const note = String(opts.prompt || '');
+  if (opts._single || opts.selection || !SITE_WIDE.test(note) || first?.success === false) return first;
+  const pages = listPages(siteDir).map((p) => p.file).filter((f) => /\.html?$/i.test(f) && f !== opts.page).slice(0, 12);
+  const done = new Set(first.filesChanged || []);
+  // A translation or theme change already went through every page.
+  if (pages.some((f) => done.has(f))) return first;
+  // A stylesheet-only change already applies to every page.
+  if (first.changed && ![...done].some((f) => /\.html?$/i.test(f))) return first;
+
+  const files = new Set(done);
+  const updated = [];
+  const skipped = [];
+  const started = Date.now();
+  for (const file of pages) {
+    // Keep the wait reasonable: pages not reached in time are named so the user can repeat the request there.
+    if (Date.now() - started > 100000) { skipped.push(file); continue; }
+    try {
+      const r = await aiEditPage(siteDir, {
+        ...opts, page: file, images: [],
+        prompt: `${note}\n\n(This is the same site-wide change, now for the page ${file}. Change only what applies on this page; if nothing here needs it, change nothing.)`,
+      });
+      if (r?.changed !== false && (r.filesChanged || []).length) {
+        r.filesChanged.forEach((f) => files.add(f));
+        updated.push(file);
+      }
+    } catch { /* a page that can't take the change is skipped */ }
+  }
+  if (!updated.length) return first;
+  return {
+    ...first,
+    changed: true,
+    summary: `${first.summary || 'Done.'} Also updated ${updated.join(', ')}.${skipped.length ? ` Not reached (open them and ask again): ${skipped.join(', ')}.` : ''}`,
+    filesChanged: [...files],
+    assetsUsed: first.assetsUsed || [],
+  };
+}
+
+async function aiEditPage(siteDir, { page = 'index.html', prompt = '', images = [], selection = null, assets = [] }) {
   const note = String(prompt || '').trim();
   if (!note) throw new Error('Describe the change you want.');
   const apiKey = loadEnvKey();

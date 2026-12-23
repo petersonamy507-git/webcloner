@@ -6,6 +6,8 @@ import { submitCrmLead } from './server/crm-lead.mjs';
 import { ensurePreviewThankYou } from './server/php-restructure.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+// Set API_PORT when another program already uses 8000 on this machine.
+const API_TARGET = `http://127.0.0.1:${process.env.API_PORT || 8000}`;
 
 const LEAD_SUCCESS = 'Thank you for your response. We will contact you as soon as possible!';
 
@@ -117,13 +119,13 @@ export default defineConfig({
     watch: { ignored: ['**/cloned/**', '**/workspace/**', '**/backend/**', '**/brand_data/**', '**/brands/**', '**/dist/**', '**/*.log'] },
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: API_TARGET,
         changeOrigin: true,
         timeout: 300000,
         proxyTimeout: 300000,
       },
       '/cloned': {
-        target: 'http://localhost:8000',
+        target: API_TARGET,
         changeOrigin: true,
         timeout: 120000,
         proxyTimeout: 120000,

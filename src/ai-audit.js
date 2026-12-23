@@ -16,8 +16,8 @@ export function initAiAudit({ folder, previewFrame, pageSelect, loadPages, loadP
     if (!el) return;
     el.textContent = msg;
     el.className = isError ? 'small text-danger mt-2' : 'small text-success mt-2';
-  }
-
+  } 
+     
   function setProgress(msg) {
     const el = document.getElementById('aiAuditProgress');
     if (el) el.textContent = msg;
