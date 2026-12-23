@@ -921,6 +921,8 @@
     root.querySelectorAll('script').forEach((s) => {
       if (s.hasAttribute('data-cloner-bridge') || s.textContent.includes('__clonerEditorActive')) s.remove();
     });
+    // Added by the preview server so a client-side router sees the site's own path; not part of the clone.
+    root.querySelectorAll('base[data-cloner-preview],script[data-cloner-preview]').forEach((n) => n.remove());
     root.querySelectorAll('[data-cloner-hidden-popup]').forEach((el) => el.removeAttribute('data-cloner-hidden-popup'));
     root.querySelectorAll('[data-cloner-passthrough]').forEach((el) => el.removeAttribute('data-cloner-passthrough'));
     root.querySelectorAll('[data-cloner-id],[data-cloner-selected],[data-cloner-inline]').forEach((el) => {

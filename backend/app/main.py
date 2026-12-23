@@ -1,4 +1,5 @@
 import asyncio
+import json
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
@@ -650,6 +651,29 @@ async def serve_editor_bridge():
     return FileResponse(bridge, media_type="application/javascript")
 
 
+def _spa_preview_html(file_path, folder_path: str):
+    """Server-rendered React clones read location.pathname to pick a route. Under /cloned/<folder>/
+    that path matches nothing, so the router renders its 404 page over the real one. For those
+    pages only, point <base> at the file's real directory and make the page see the path it would
+    have at its own domain ("/" for index.html, "/about" for about/index.html)."""
+    try:
+        html = file_path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if "<!--$-->" not in html or 'rel="modulepreload"' not in html or "<head>" not in html:
+        return None
+    parts = folder_path.split("/")
+    prefix = "/cloned/" + parts[0] + "/"
+    rel_dir = "/".join(parts[1:-1])
+    site_path = "/" + (rel_dir + "/" if rel_dir else "")
+    base = prefix + (rel_dir + "/" if rel_dir else "")
+    snippet = (
+        f'<base href="{base}" data-cloner-preview><script data-cloner-preview>try{{history.replaceState(history.state,"",{json.dumps(site_path)}'
+        '+location.search+location.hash)}catch(e){}</script>'
+    )
+    return html.replace("<head>", "<head>" + snippet, 1)
+
+
 @app.get("/cloned/{folder_path:path}")
 async def serve_cloned(folder_path: str, principal: Principal = Depends(current_principal),
                        db: Session = Depends(get_db)):
@@ -659,6 +683,10 @@ async def serve_cloned(folder_path: str, principal: Principal = Depends(current_
         return Response("File not found.", status_code=404)
     ext = file_path.suffix.lower()
     media_type = MIME_TYPES.get(ext, "application/octet-stream")
+    if ext in (".html", ".htm"):
+        spa = _spa_preview_html(file_path, folder_path)
+        if spa is not None:
+            return Response(spa, media_type=media_type, headers={"Cache-Control": "no-cache"})
     # Cloned files change while they are edited: the browser must check for a newer copy
     # every time, or a new AI change to a stylesheet is hidden behind the cached one.
     return FileResponse(file_path, media_type=media_type, headers={"Cache-Control": "no-cache"})
