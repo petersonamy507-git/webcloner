@@ -186,11 +186,14 @@ function preferSourceHtml(raw, rendered) {
 }
 
 const FRAMEWORK_SCRIPT_SRC = /\/_next\/|\/_nuxt\/|\/_app\/immutable\/|\/webpack-runtime-[^"']*\.js|\/page-data\//i;
-const FRAMEWORK_INLINE = /self\.__next_f|__NEXT_DATA__|window\.__NUXT__|__nuxt_|___gatsby|__remixContext|__sveltekit/;
+const FRAMEWORK_INLINE = /self\.__next_f|__NEXT_DATA__|window\.__NUXT__|__nuxt_|___gatsby|__remixContext|__sveltekit|\$_TSR|__TSR_/;
+// TanStack Start / React server-rendered pages: the markup is complete, and hydrating it again
+// throws away any edit made to it (React error #418) or shows the router's 404 page.
+const TSR_MARK = /data-tsr-stream-part|\$_TSR|__TSR_/;
 
 /** A page whose content a client framework (Next.js, Nuxt, Gatsby, SvelteKit, Remix) draws in the browser. */
 function isClientFramework(html) {
-  return /<script\b[^>]*\bsrc=["'][^"']*(\/_next\/|\/_nuxt\/|\/_app\/immutable\/)/i.test(html) || FRAMEWORK_INLINE.test(html);
+  return /<script\b[^>]*\bsrc=["'][^"']*(\/_next\/|\/_nuxt\/|\/_app\/immutable\/)/i.test(html) || FRAMEWORK_INLINE.test(html) || TSR_MARK.test(html);
 }
 
 /**
@@ -199,6 +202,14 @@ function isClientFramework(html) {
  * redraw its loading skeletons over the real content. Styles and other scripts stay.
  */
 function freezeRenderedPage(html) {
+  if (TSR_MARK.test(html)) {
+    // The app bundle is a plain module script, so it can't be told apart by its path.
+    html = html
+      .replace(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*["'][^>]*>\s*<\/script>/gi, '')
+      .replace(/<script\b[^>]*\bsrc=["'][^"']*["'][^>]*\btype=["']module["'][^>]*>\s*<\/script>/gi, '')
+      .replace(/<link\b[^>]*\brel=["']modulepreload["'][^>]*>/gi, '')
+      .replace(/<script\b[^>]*data-tsr-stream-part[^>]*>[\s\S]*?<\/script>/gi, '');
+  }
   return html
     .replace(/<script\b[^>]*\bsrc=["'][^"']*["'][^>]*>\s*<\/script>/gi, (tag) => (FRAMEWORK_SCRIPT_SRC.test(tag) ? '' : tag))
     .replace(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi, (tag, body) => (FRAMEWORK_INLINE.test(body) ? '' : tag))
