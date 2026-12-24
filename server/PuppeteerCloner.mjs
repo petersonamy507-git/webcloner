@@ -292,6 +292,11 @@ async function settleAndSnapshot(page, report, rawHtml, { fast = false } = {}) {
     // closed: restoring them (as for normal pages) would leave them stuck on screen.
     const settled = await snapshotHtml(page, { keepDismissed: true }).catch(() => rendered);
     html = freezeRenderedPage(settled);
+  } else if (html !== rendered && isClientFramework(html)) {
+    // The server's own HTML was kept because it already holds the content. It still ships the
+    // framework runtime, which can't start under /cloned/<folder>/ (wrong path, no API) and ends in
+    // "Application error: a client-side exception has occurred". Freeze it the same way.
+    html = freezeRenderedPage(html);
   }
   // Put the real pictures where lazy-loading placeholders (spinners) are.
   html = unlazyHtml(html).html;

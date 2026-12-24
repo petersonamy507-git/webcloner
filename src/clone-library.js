@@ -92,6 +92,9 @@ function cardHtml(clone) {
           <a class="btn btn-ghost btn-sm" href="/cloned/${encodeURIComponent(clone.folder)}/index.html" target="_blank" rel="noreferrer" title="Open the site in a new tab">
             <i class="bi bi-box-arrow-up-right"></i>
           </a>
+          <a class="btn btn-ghost btn-sm" href="${API.download(clone.folder)}" download title="Download this site as a ZIP">
+            <i class="bi bi-download"></i>
+          </a>
           ${clone.githubUrl ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-github-push="${escapeHtml(clone.folder)}" title="Push this site to GitHub (once)">
             <i class="bi bi-github"></i>
           </button>`}
